@@ -1,3 +1,4 @@
+import { network } from "@workbench/services/network/runtime";
 import { BookOpen, FolderPlus, LoaderCircle, Plus, Send, SlidersHorizontal, Square, X } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
@@ -111,7 +112,9 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                     onSubmit={onGenerate}
                 />
                 <div className="mt-1.5 flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
-                    <Select value={type} onValueChange={(value) => onTypeChange(value as CreateMode)}>
+                    {network.kind === "browser" && type === "image" ? (
+                        <span className="hidden shrink-0 px-2 text-sm font-medium sm:block">图片创作</span>
+                    ) : <><Select value={type} onValueChange={(value) => onTypeChange(value as CreateMode)}>
                         <SelectTrigger size="sm" aria-label="创作类型" className="shrink-0 rounded-lg sm:hidden"><SelectValue /></SelectTrigger>
                         <SelectContent>{createTypes.map(([value, , short]) => <SelectItem key={value} value={value}>{short}</SelectItem>)}</SelectContent>
                     </Select>
@@ -151,10 +154,11 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                                 );
                             })}
                         </div>
-                    </LayoutGroup>
+                    </LayoutGroup></>}
                     <ModelPicker
                         config={config}
                         value={type === "agent" ? config.textModel : config[modelKey] || config.model}
+                        placeholder={network.kind === "browser" ? "导入 API Key" : undefined}
                         capability={type === "agent" ? "text" : type}
                         onChange={(model) => updateConfig(modelKey, model)}
                         className="min-w-0 flex-1 sm:max-w-[220px] sm:min-w-[9rem] sm:flex-none"

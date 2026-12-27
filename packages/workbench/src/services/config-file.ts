@@ -2,6 +2,7 @@ import type { ObjectStorageConfig } from "@infinite-canvas/shared/object-storage
 import { defaultWorkspaceConfig, workspaceConfigSchema, type WorkspaceConfig } from "@infinite-canvas/shared/workspace-config";
 import { workspaceConfig } from "./workspace-config/runtime";
 import saveAs from "file-saver";
+import { network } from "./network/runtime";
 
 import { callScriptsSaved, updateCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import type { CallScript } from "@infinite-canvas/shared/models";
@@ -25,6 +26,7 @@ type AppConfigFile = {
 };
 
 export async function exportAppConfig() {
+    if (network.kind === "browser") throw new Error("此站不支持导出渠道配置。");
     await Promise.all([callScriptsSaved, channelWrites.flush(), workspaceConfigWrites.flush()]);
     const { config } = useConfigStore.getState();
     const { syncConnections, objectStorage } = await workspaceConfig.load() ?? defaultWorkspaceConfig;
@@ -35,6 +37,7 @@ export async function exportAppConfig() {
 }
 
 export async function importAppConfig(file: File) {
+    if (network.kind === "browser") throw new Error("此站不支持导入外部配置。");
     let data: AppConfigFile;
     try {
         data = JSON.parse(await file.text());

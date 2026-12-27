@@ -3,6 +3,7 @@ import type { CreateMode } from "@workbench/services/create/logs";
 export type PendingCreateDraft = {
     type: CreateMode;
     files: File[];
+    submittedPrompt?: string;
 };
 
 let pending: PendingCreateDraft | undefined;

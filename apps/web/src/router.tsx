@@ -1,7 +1,7 @@
 import { PluginPageView } from "@infinite-canvas/workbench/components/plugins/plugin-contributions";
 import { createBrowserRouter, Outlet } from "react-router-dom";
 
-import { AnalyticsTracker } from "@/components/layout/analytics-tracker";
+import { YurenConnectPage } from "@infinite-canvas/workbench/components/layout/yuren-channels";
 import UserLayout from "@infinite-canvas/workbench/layouts/user-layout";
 import AssetsPage from "@infinite-canvas/workbench/pages/assets";
 import CanvasPage from "@infinite-canvas/workbench/pages/canvas";
@@ -16,13 +16,13 @@ export const router = createBrowserRouter([
     {
         element: (
             <UserLayout>
-                <AnalyticsTracker />
                 <Outlet />
             </UserLayout>
         ),
         children: [
             { path: "/extensions/:pageId", element: <PluginPageView /> },
             { path: "/", element: <HomePage /> },
+            { path: "/connect", element: <YurenConnectPage /> },
             { path: "/create/history", element: <CreateHistoryPage /> },
             { path: "/create", element: <CreatePage /> },
             { path: "/assets", element: <AssetsPage /> },

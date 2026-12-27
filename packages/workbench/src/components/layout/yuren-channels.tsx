@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ArrowRight, KeyRound, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
+import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
+import { ImportError, importErrors, YUREN_ORIGIN } from "@infinite-canvas/model-runtime/yuren-images";
+import { CANVAS_ORIGIN } from "@workbench/services/channels/browser";
+import { receiveYurenKey } from "@workbench/services/channels/handoff";
+import { importYurenKey, refreshYurenKey, removeYurenKey } from "@workbench/services/channels/yuren";
+import { stageCreateDraft } from "@workbench/services/create/draft";
+import { useConfigStore } from "@workbench/stores/use-config-store";
+import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+
+export function YurenChannels({ connect = false, signal }: { connect?: boolean; signal?: AbortSignal }) {
+    const navigate = useNavigate();
+    const channels = useConfigStore((state) => state.config.channels);
+    const secure = location.origin === CANVAS_ORIGIN && window.isSecureContext;
+    const [state, setState] = useState(connect && secure && window.opener ? "waiting" : "");
+    const [error, setError] = useState("");
+    const [confirm, setConfirm] = useState("");
+    const input = useRef<HTMLInputElement>(null);
+    const handoff = useRef<(() => void) | undefined>(undefined);
+    const page = useRef<AbortController | null>(null);
+
+    const success = ({ count, model }: { count: number; model: string }) => {
+        if (input.current) input.current.value = "";
+        setState("");
+        useConfigStore.setState({ isConfigOpen: false, configModel: null, shouldPromptContinue: false });
+        stageCreateDraft({ type: "image", files: [] });
+        void navigate("/create", { replace: connect });
+        toast.success("已导入 " + count + " 个生图模型，当前使用 " + model, workbenchMessageOptions.success);
+    };
+
+    useEffect(() => {
+        const controller = new AbortController();
+        page.current = controller;
+        // React's development remount must not issue two challenges.
+        if (connect && secure) queueMicrotask(() => {
+            if (controller.signal.aborted) return;
+            handoff.current = receiveYurenKey(() => setState("importing"), success, (reason) => {
+                setState("");
+                setError(reason.message);
+            });
+        });
+        return () => {
+            controller.abort();
+            handoff.current?.();
+        };
+        // Each opening owns exactly one handoff.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    async function run(id: string, action: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof importYurenKey>> | void>) {
+        if (state || !page.current) return;
+        const active = signal ? AbortSignal.any([signal, page.current.signal]) : page.current.signal;
+        setError("");
+        setState(id);
+        try {
+            const result = await action(active);
+            if (active.aborted) return;
+            if (result) success(result);
+            else {
+                setConfirm("");
+                toast.success("此设备上的密钥和渠道已移除，作品已保留。", workbenchMessageOptions.success);
+            }
+        } catch (reason) {
+            if (!active.aborted) setError(reason instanceof ImportError ? reason.message : importErrors.storage);
+        } finally {
+            if (!active.aborted) setState("");
+        }
+    }
+
+    const busy = Boolean(state);
+    return <section className="mx-auto w-full max-w-2xl space-y-6" aria-label="YurenAPI 生图渠道">
+        <header className="space-y-2">
+            <h2 className="flex items-center gap-2 text-lg font-semibold"><KeyRound className="size-5" />连接 YurenAPI</h2>
+            <p className="text-sm leading-6 text-muted-foreground">使用生图分组的 API Key 获取可用模型。导入不会生成图片或消耗生图额度。</p>
+        </header>
+        {!secure ? <p role="alert" className="text-sm">请通过 <a className="underline" href={CANVAS_ORIGIN + "/connect"}>Canvas 正式 HTTPS 站点</a> 连接。</p>
+            : state === "waiting" || state === "importing" ? <div className="space-y-4">
+                <p role="status" className="flex items-center gap-2 text-sm"><LoaderCircle className="size-4 animate-spin" />
+                    {state === "waiting" ? "正在等待 YurenAPI 发送密钥…" : "正在验证密钥并获取生图模型…"}</p>
+                <Button variant="outline" onClick={() => { handoff.current?.(); setState(""); }}>取消并手动输入</Button>
+            </div> : <form className="space-y-3" autoComplete="off" onSubmit={(event) => {
+                event.preventDefault();
+                void run("manual", (active) => importYurenKey(input.current?.value ?? "", {}, active));
+            }}>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-sm">
+                    <label htmlFor="yuren-key" className="font-medium">API Key</label>
+                    <span className="text-xs text-muted-foreground">{YUREN_ORIGIN}</span>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input id="yuren-key" ref={input} type="password" required readOnly={busy} autoComplete="off" autoCapitalize="off" spellCheck={false}
+                        onChange={() => setError("")} placeholder="粘贴 YurenAPI 生图密钥" aria-describedby="key-notice" className="h-10 min-w-0 flex-1" />
+                    <Button type="submit" disabled={busy} className="h-10">
+                        {state === "manual" ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
+                        {state === "manual" ? "正在获取模型…" : error && input.current?.value ? "重试导入" : "导入并开始创作"}
+                    </Button>
+                </div>
+                {error && <p role="alert" className="text-sm leading-6 text-destructive">{error}</p>}
+            </form>}
+        <p id="key-notice" className="rounded-xl bg-muted/60 p-4 text-xs leading-5 text-muted-foreground">
+            密钥以明文保存在这台设备的浏览器中，请勿在共享设备上导入。可在「设置 → 生图渠道」移除本机密钥。要让密钥彻底失效，请在
+            <a href={YUREN_ORIGIN + "/keys"} target="_blank" rel="noopener noreferrer" className="mx-1 underline underline-offset-2">YurenAPI 密钥管理</a>中撤销。
+        </p>
+        {secure && channels.length > 0 && <div>
+            <h3 className="mb-2 text-sm font-medium">此浏览器已保存的渠道</h3>
+            <ul className="divide-y">
+                {channels.map((channel) => {
+                    const group = channel.groups[0];
+                    return <li key={channel.id} className="flex flex-wrap items-center gap-3 py-3">
+                        <div className="min-w-0 flex-1 basis-40">
+                            <p className="break-words text-sm font-medium [overflow-wrap:anywhere]">{group.name}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">{group.hasApiKey ? group.models.length + " 个生图模型" : "缺少密钥，请移除此渠道并重新导入"}</p>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                            {confirm === channel.id ? <>
+                                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm("")}>取消</Button>
+                                <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run(channel.id, () => removeYurenKey(channel.id))}>确认移除</Button>
+                            </> : <>
+                                <Button type="button" size="sm" variant="ghost" disabled={busy || !group.hasApiKey} onClick={() => void run(channel.id, (active) => refreshYurenKey(channel, active))}>
+                                    <RefreshCw className={state === channel.id ? "size-4 animate-spin" : "size-4"} />更新模型
+                                </Button>
+                                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(channel.id)}><Trash2 className="size-4" />移除密钥</Button>
+                            </>}
+                        </div>
+                    </li>;
+                })}
+            </ul>
+        </div>}
+    </section>;
+}
+
+export function YurenConnectPage() {
+    return <main className="h-full overflow-y-auto bg-background px-4 py-8 text-foreground sm:py-20">
+        <div className="mx-auto max-w-xl rounded-2xl border bg-card p-5 shadow-sm sm:p-8">
+            <YurenChannels connect />
+        </div>
+    </main>;
+}

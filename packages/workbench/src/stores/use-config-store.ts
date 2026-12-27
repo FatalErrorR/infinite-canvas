@@ -3,14 +3,14 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
-import { toast } from "sonner";
 
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
+import { YUREN_ORIGIN } from "@infinite-canvas/model-runtime/yuren-images";
+import { network } from "@workbench/services/network/runtime";
 import { channels } from "@workbench/services/channels/runtime";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import type { MediaScale } from "@workbench/lib/media-size";
-import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { listCallScripts } from "./use-call-script-store";
 import type { ModelChannel, ModelGroup, ChannelModel } from "@infinite-canvas/shared/channels";
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
@@ -290,37 +290,6 @@ export async function loadChannelConfig() {
     const saved = await channels.load();
     const initial = saved === null ? await channels.save(defaultConfig.channels) : saved;
     useConfigStore.setState((state) => ({ config: withChannels(state.config, initial.map(createModelChannel)) }));
-    void importChannelFromUrl();
-}
-
-/** 地址栏带 baseUrl 与 apiKey 时补齐渠道与分组，读取后立即从地址栏移除；模型由渠道设置面板自动拉取。 */
-async function importChannelFromUrl() {
-    const params = new URLSearchParams(location.search);
-    const baseUrl = (params.get("baseUrl") ?? params.get("baseurl"))?.replace(/\/+$/, "");
-    const apiKey = params.get("apiKey") ?? params.get("apikey");
-    if (!baseUrl) return;
-    ["baseUrl", "baseurl", "apiKey", "apikey"].forEach((key) => params.delete(key));
-    history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${location.hash}`);
-    if (apiKey) toast.warning("温馨提示：您的密钥出现在了网页地址中，建议使用完后轮换密钥，避免泄漏。", { ...workbenchMessageOptions.warning, duration: 15000 });
-    const current = useConfigStore.getState().config.channels;
-    const existing = current.find((item) => item.baseUrl.replace(/\/+$/, "") === baseUrl);
-    const sameKey = existing?.groups.find((item) => item.apiKey === apiKey);
-    if (existing && (!apiKey || sameKey)) {
-        useConfigStore.setState({ isConfigOpen: true, configSelection: { tab: "builtin:channels", channelId: existing.id, groupId: sameKey?.id ?? existing.groups[0]?.id } });
-        return;
-    }
-    let host: string[];
-    try {
-        host = new URL(baseUrl).hostname.split(".");
-    } catch {
-        toast.error("链接中的服务地址无效，需要以 http:// 或 https:// 开头。", workbenchMessageOptions.error);
-        return;
-    }
-    const channel = existing ?? createModelChannel({ name: host.at(-2) ?? host[0], baseUrl });
-    const group = createModelGroup({ name: `分组 ${channel.groups.length + 1}`, apiKey: apiKey ?? "", hasApiKey: Boolean(apiKey) });
-    const next = { ...channel, groups: [...channel.groups, group] };
-    void updateChannels(existing ? current.map((item) => item === existing ? next : item) : [...current, next]);
-    useConfigStore.setState({ isConfigOpen: true, configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id }, autoFetchGroupId: apiKey ? group.id : null });
 }
 
 export function updateChannels(value: ModelChannel[]) {
@@ -329,9 +298,10 @@ export function updateChannels(value: ModelChannel[]) {
     return channelWrites.save(value);
 }
 
-function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
+export function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
     const next: AiConfig = {
         ...config,
+        ...(network?.kind === "browser" && { baseUrl: YUREN_ORIGIN, apiKey: "", proxyEnabled: false, proxyUrl: "" }),
         channels,
         models: modelOptionsFromChannels(channels),
     };

@@ -1,3 +1,4 @@
+import { network } from "@workbench/services/network/runtime";
 import { useEffect, useRef, useState, type UIEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
@@ -44,7 +45,7 @@ export default function HomePage() {
     const hydrated = useCanvasStore((state) => state.hydrated);
     const [mode, setMode] = useState<HomeMode>("create");
     const [hoveredMode, setHoveredMode] = useState<HomeMode | null>(null);
-    const [type, setType] = useState<CreateMode>("agent");
+    const [type, setType] = useState<CreateMode>(network.kind === "browser" ? "image" : "agent");
     const [prompt, setPrompt] = useState("");
     const [preparing, setPreparing] = useState(false);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
@@ -83,8 +84,8 @@ export default function HomePage() {
                 const blob = await readReference(item, pageAbort());
                 files.push(new File([blob], item.name, { type: item.type || "image/png" }));
             }
-            stageCreateDraft({ type, files });
-            navigate(`/create?prompt=${encodeURIComponent(text)}&type=${type}&run=1`);
+            stageCreateDraft({ type, files, submittedPrompt: text });
+            navigate("/create");
         } catch (error) {
             console.error("[home] prepare create", error);
             if (!pageAbort().aborted) toast.error("参考图暂时无法带入创作页，请重试。", workbenchMessageOptions.error);
@@ -135,6 +136,9 @@ export default function HomePage() {
                             })}
                         </div>
                     </LayoutGroup>
+                    {network.kind === "browser" && !config.channels.length && mode === "create" && (
+                        <Button className="mt-3 gap-1" variant="link" onClick={() => openConfigDialog(false)}>连接 YurenAPI · 导入 API Key</Button>
+                    )}
                 </header>
             </FadeContent>
 

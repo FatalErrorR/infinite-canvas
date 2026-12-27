@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { nanoid } from "nanoid";
+import { network } from "@workbench/services/network/runtime";
 import { storage } from "@workbench/services/storage/runtime";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { CallScript } from "@infinite-canvas/shared/models";
@@ -54,7 +55,7 @@ export const useCallScriptStore = create<CallScriptStore>(() => ({
     }),
 }));
 
-export const callScriptsReady = storage.state.getItem<string>(directoryKey).then((value) => {
+export const callScriptsReady = network?.kind === "browser" ? Promise.resolve() : storage.state.getItem<string>(directoryKey).then((value) => {
     if (!value) return;
     const record = JSON.parse(value) as { state: ScriptDirectory; version: number };
     if (record.version === 1) useCallScriptStore.setState(record.state);
@@ -66,5 +67,6 @@ export function setPluginCallScripts(pluginScripts: CallScript[]) {
 }
 
 export function listCallScripts(saved: CallScript[] = useCallScriptStore.getState().scripts, removedBuiltinIds: string[] = useCallScriptStore.getState().removedBuiltinIds, pluginScripts: CallScript[] = useCallScriptStore.getState().pluginScripts): CallScript[] {
+    if (network?.kind === "browser") return builtinCallScripts.filter((script) => script.id === "openai-image" || script.id === "grok-image");
     return [...builtinCallScripts.filter((script) => !removedBuiltinIds.includes(script.id)), ...pluginScripts, ...saved];
 }

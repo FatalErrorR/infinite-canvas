@@ -1,3 +1,4 @@
+import { network } from "@workbench/services/network/runtime";
 import { History, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { saveAs } from "file-saver";
@@ -36,7 +37,12 @@ import { CreateComposer } from "./components/create-composer";
 import { CreateEntry, type CreateEntryActions } from "./components/create-entry";
 import { CreateHistory } from "./components/create-history";
 
-const PRESET_PROMPTS = [
+const PRESET_PROMPTS = network.kind === "browser" ? [
+    "画一张赛博朋克城市夜景海报，霓虹灯与雨后街道",
+    "设计一张极简风格的音乐节海报，大面积留白",
+    "晨雾里的水墨山峦，一叶小舟划过湖面",
+    "为手冲咖啡画一张复古风包装插画",
+] : [
     "画一张赛博朋克城市夜景海报，霓虹灯与雨后街道",
     "设计一张极简风格的音乐节海报，大面积留白",
     "生成一个 10 秒的产品展示短片，镜头缓慢推进",
@@ -51,7 +57,7 @@ export default function CreatePage() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [logs, setLogs] = useState<CreateLog[]>([]);
     const [activeSessionId, setActiveSessionId] = useState<string>(() => createSessionId());
-    const [type, setType] = useState<CreateMode>("agent");
+    const [type, setType] = useState<CreateMode>(network.kind === "browser" ? "image" : "agent");
     const [prompt, setPrompt] = useState("");
     const [loaded, setLoaded] = useState(false);
     const [searchParams, setSearchParams] = useSearchParams();
@@ -59,6 +65,7 @@ export default function CreatePage() {
     const promptParam = searchParams.get("prompt");
     const runParam = searchParams.get("run");
     const appliedPrompt = useRef<string | null>(null);
+    const submittedFromHome = useRef(false);
     const [referenceFilesReady, setReferenceFilesReady] = useState(true);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
@@ -107,6 +114,10 @@ export default function CreatePage() {
         const pending = takeCreateDraft();
         if (!pending) return;
         if (pending.type) setType(pending.type);
+        if (pending.submittedPrompt) {
+            submittedFromHome.current = true;
+            setPrompt(pending.submittedPrompt);
+        }
         if (!pending.files.length) return;
         setReferenceFilesReady(false);
         void addReferenceFiles(pending.files, pageAbort()).finally(() => {
@@ -160,7 +171,7 @@ export default function CreatePage() {
         appliedPrompt.current = promptParam;
         setPrompt(promptParam);
         const requestedType = searchParams.get("type");
-        if (requestedType === "agent" || requestedType === "image" || requestedType === "video" || requestedType === "audio") setType(requestedType);
+        if (network.kind !== "browser" && (requestedType === "agent" || requestedType === "image" || requestedType === "video" || requestedType === "audio")) setType(requestedType);
         const next = new URLSearchParams(searchParams);
         next.delete("prompt");
         next.delete("type");
@@ -280,7 +291,8 @@ export default function CreatePage() {
 
     const autoRun = useRef(false);
     useEffect(() => {
-        if (!runParam || autoRun.current || !loaded || !agent.ready || !prompt || !referenceFilesReady) return;
+        if (!submittedFromHome.current && (network.kind === "browser" || !runParam)) return;
+        if (autoRun.current || !loaded || !agent.ready || !prompt || !referenceFilesReady) return;
         autoRun.current = true;
         const next = new URLSearchParams(searchParams);
         next.delete("run");

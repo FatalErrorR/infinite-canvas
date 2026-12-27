@@ -28,6 +28,12 @@ export async function startBrowser() {
     const { loadChannelConfig } = await import("../stores/use-config-store");
     await loadChannelConfig();
     initializeModels(createBrowserModels());
-    const { createBrowserPlugins } = await import("../services/plugins/browser");
-    initializePlugins(createBrowserPlugins());
+    // Only statically bundled workbench features run on the credential origin.
+    const blocked = async (): Promise<never> => { throw new Error("此站不支持第三方插件。"); };
+    initializePlugins({
+        list: async () => [],
+        config: async () => ({ registry: "", skipThirdPartyPlugins: true }),
+        index: blocked, configure: blocked, install: blocked, inspectPackage: blocked,
+        installPackage: blocked, remove: blocked, enable: blocked, source: blocked, asset: blocked,
+    });
 }

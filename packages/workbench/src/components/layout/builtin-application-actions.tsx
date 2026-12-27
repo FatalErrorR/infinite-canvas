@@ -1,4 +1,5 @@
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
+import { network } from "@workbench/services/network/runtime";
 import { BookOpen, Bot, Keyboard, Settings2 } from "lucide-react";
 import { applicationActions } from "@infinite-canvas/plugin-sdk/builtin";
 import { AnimatedThemeToggler } from "@workbench/components/ui/animated-theme-toggler";
@@ -29,7 +30,7 @@ export function registerBuiltinApplicationActions() {
                 const canvasScope = target.canvasScope;
                 return [
                     { id: "builtin:docs", type: "external", title: "文档", icon: <BookOpen className="size-4" />, href: DOCS_URL },
-                    { id: "builtin:config", type: "action", title: "配置", icon: <Settings2 className="size-4" />, hidden: !target.showConfig, run: () => {
+                    { id: "builtin:config", type: "action", title: network.kind === "browser" ? "设置" : "配置", icon: <Settings2 className="size-4" />, hidden: !target.showConfig, run: () => {
                         ctx.scope.signal.throwIfAborted();
                         useConfigStore.getState().openConfigDialog(false);
                     } },
@@ -42,7 +43,7 @@ export function registerBuiltinApplicationActions() {
                     ...items,
                     ...(canvasScope ? [
                         { id: "builtin:shortcuts", type: "action" as const, title: "快捷键", icon: <Keyboard className="size-4" />, run: () => hostActions.canvasOpenShortcuts(undefined, ctx.signal) },
-                        { id: "builtin:agent", type: "content" as const, title: "Agent", content: <CanvasAgentAction /> },
+                        { id: "builtin:agent", type: "content" as const, title: "Agent", hidden: network.kind === "browser", content: <CanvasAgentAction /> },
                     ] : []),
                 ];
             },

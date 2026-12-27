@@ -100,6 +100,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
  * 脚本只定义 main(params)，参数与工具通过一个对象提供，不注入零散变量。
  */
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
+    if (network.kind === "browser") throw new Error("此站不支持自定义调用脚本。");
     const host = createBrowserScriptHost(args.signal);
     try {
         return await runScript<T>(args, {
