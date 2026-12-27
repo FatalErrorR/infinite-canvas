@@ -5,5 +5,8 @@
     { "id": "gpt-image-2.5-flare", "quality": 1399, "source": "https://arena.ai/leaderboard/image/text-to-image" },
     { "id": "gpt-image-2", "quality": 1380, "source": "https://arena.ai/leaderboard/image/text-to-image" },
     { "id": "grok-imagine-image-2.0", "quality": 1318, "source": "https://arena.ai/leaderboard/image/text-to-image" },
-    { "id": "grok-imagine-image", "quality": 1169, "source": "https://benchlm.ai/image-models" }
+    { "id": "grok-imagine-image", "quality": 1169, "source": "https://benchlm.ai/image-models" },
+    { "id": "gemini-3.1-flash-image", "quality": 1257, "source": "https://undominated.ai/rankings/arena-text-to-image/" },
+    { "id": "gemini-3-pro-image", "quality": 1246, "source": "https://undominated.ai/rankings/arena-text-to-image/" },
+    { "id": "gemini-2.5-flash-image", "quality": 1149, "source": "https://undominated.ai/rankings/arena-text-to-image/" }
 ]

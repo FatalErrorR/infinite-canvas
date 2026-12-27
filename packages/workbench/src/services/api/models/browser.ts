@@ -1,4 +1,4 @@
-import { generateYurenImages, YUREN_ORIGIN } from "@infinite-canvas/model-runtime/yuren-images";
+import { generateYurenImages, YUREN_ORIGIN, type ImagePlatform } from "@infinite-canvas/model-runtime/yuren-images";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { computeMediaSize } from "@workbench/lib/media-size";
 import { credential } from "@workbench/services/channels/browser";
@@ -18,14 +18,14 @@ export function createBrowserModels(): ModelAdapter {
             const model = target?.group.models.find((item) => item.name === call.model);
             if (!target || target.channel.baseUrl !== YUREN_ORIGIN || call.baseUrl !== YUREN_ORIGIN
                 || model?.capability !== "image" || call.scriptId !== model.scriptId
-                || !["openai-image", "grok-image"].includes(call.scriptId)) return unavailable();
+                || !["openai-image", "grok-image", "gemini-image"].includes(call.scriptId)) return unavailable();
 
             const references = await Promise.all(images.map((media) => readImageBlob(media.storageKey, media.url, { signal })));
             signal?.throwIfAborted();
             const key = credential(target.group.id);
             if (!key) throw new ModelExecutionError("MODEL_INVALID_KEY");
             const size = options.size || (options.ratio ? computeMediaSize(options.resolution || "1k", options.ratio) : undefined);
-            return generateYurenImages(call.scriptId === "grok-image" ? "grok" : "openai", key, {
+            return generateYurenImages(call.scriptId.replace("-image", "") as ImagePlatform, key, {
                 model: model.name,
                 prompt,
                 images: references,

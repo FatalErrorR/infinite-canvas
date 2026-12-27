@@ -102,7 +102,8 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
         const headers = req.headers();
         inspect(url.href, "url");
         inspect(req.postData(), "payload");
-        const api = origin === SITE && ["/v1/models", "/v1/images/generations", "/v1/images/edits"].includes(pathname);
+        const gemini = pathname.startsWith("/v1beta/models/") && pathname.endsWith(":generateContent");
+        const api = origin === SITE && (gemini || ["/v1/models", "/v1/images/generations", "/v1/images/edits"].includes(pathname));
         for (const [name, val] of Object.entries(headers)) if (name !== "authorization" || !api) inspect(val, "header-" + name);
         if (api) {
             if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": CANVAS, "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST" } });
@@ -115,13 +116,15 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
                 if (stats.status === "offline") return route.abort("failed");
                 if (stats.status === "hang") return;
                 if (stats.status === 302) return route.fulfill({ status: 302, headers: { ...cors, location: "https://example.org/blocked-redirect" } });
-                return route.fulfill({ headers: cors, status: stats.status, json: stats.status === 200 ? { object: "list", data: stats.modelData } : { error: { message: keys[0] } } });
+                return route.fulfill({ headers: cors, status: stats.status, json: stats.status === 200 ? { object: "list", data: stats.modelsByKey?.[keyIndex] ?? stats.modelData } : { error: { message: keys[0] } } });
             }
             const mime = headers["content-type"];
             const multipart = mime?.startsWith("multipart/form-data");
             const body = multipart ? req.postDataBuffer().toString("latin1") : req.postDataJSON();
             stats.paid.push({ path: pathname, keyIndex, multipart, body, method: req.method() });
-            return route.fulfill({ headers: cors, json: { data: [{ b64_json: stats.png }] } });
+            if (stats.revoked === keyIndex) return route.fulfill({ headers: cors, status: 401, json: { error: { message: keys[keyIndex] } } });
+            return route.fulfill({ headers: cors, json: gemini ? { candidates: [{ content: { parts: [{ text: "Done" }, { inlineData: { mimeType: "image/png", data: stats.png } }] } }] }
+                : { data: [{ b64_json: stats.png }] } });
         }
         if (origin === SITE && pathname === "/setup/status") return route.fulfill({ json: { needs_setup: false, step: "done" } });
         if (origin === SITE && pathname.startsWith("/api/")) {
@@ -559,6 +562,83 @@ async function rememberCheck() {
     pass("Model, size, quality and count survive reopening on both pages, reach the request, and yield to a new default in settings");
     await context.close();
 }
+async function keysCheck() {
+    const { context, stats } = await setup();
+    stats.png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    stats.table = [...table, { id: "gemini-3.1-flash-image", quality: 1257 }, { id: "gemini-3-pro-image", quality: 1246 }];
+    const banana = ["gemini-3.1-flash-image", "gemini-3-pro-image"];
+    stats.modelsByKey = [
+        known.map(id => ({ id, owned_by: "openai" })), grok.map(id => ({ id, owned_by: "xai" })),
+        ["gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-3.8-flash"].map(id => ({ id, owned_by: "google" })),
+    ];
+    const page = await context.newPage();
+    const picker = page.locator('button[title*="YurenAPI /"]').first();
+    const pick = async name => {
+        await picker.click();
+        await page.getByRole("option").filter({ has: page.getByText(name, { exact: true }) }).click();
+        await expect(picker).toContainText(name);
+    };
+    const prompt = page.locator('[contenteditable="true"]').first();
+    const draw = async () => {
+        const count = stats.paid.length;
+        await prompt.fill("A red paper boat");
+        await button(page, "生成").click();
+        await expect.poll(() => stats.paid.length).toBe(count + 1);
+        await expect(button(page, "停止")).toHaveCount(0);
+        return stats.paid.at(-1);
+    };
+    // One key per kind of model, all kept side by side.
+    for (const key of keys) {
+        await connect(page);
+        await submitKey(page, key);
+        await imported(page);
+    }
+    const saved = await stored(page);
+    assert.deepEqual([saved.count, saved.channels, saved.valid, saved.models], [3, 3, true, [known, grok, banana]]);
+    assert.ok(saved.chosen.endsWith("::" + banana[0]));
+    await picker.click();
+    const labels = (await page.getByRole("option").allInnerTexts()).map(text => text.split("\n")[1]);
+    assert.deepEqual([...new Set(labels.map(text => text.replace(/^YurenAPI-/, "").split(" ")[0]))], ["GPT", "Grok", "Banana"]);
+    if (report) {
+        await page.getByRole("option").last().scrollIntoViewIfNeeded();
+        await page.waitForTimeout(400);
+        await snap(page, "three-keys");
+    }
+    await page.keyboard.press("Escape");
+    // Whichever model is picked, the request carries the key that offers it.
+    const generations = "/v1/images/generations";
+    for (const [model, keyIndex, path] of [
+        [known[0], 0, generations], [grok[0], 1, generations], [banana[0], 2, "/v1beta/models/" + banana[0] + ":generateContent"],
+        [known[1], 0, generations], [banana[1], 2, "/v1beta/models/" + banana[1] + ":generateContent"], [grok[1], 1, generations],
+    ]) {
+        await pick(model);
+        const sent = await draw();
+        assert.deepEqual([sent.path, sent.keyIndex], [path, keyIndex]);
+        if (keyIndex < 2) assert.equal(sent.body.model, model);
+        else assert.deepEqual(sent.body.generationConfig.imageConfig, { aspectRatio: "1:1", imageSize: "1K" });
+    }
+    // Editing a reference image follows the same rule, and so does the choice kept for the next visit.
+    await pick(banana[0]);
+    await page.goto(CANVAS + "/create");
+    await expect(picker).toContainText(banana[0]);
+    await page.locator('input[type="file"][accept="image/*"]').first().setInputFiles({ name: "reference.png", mimeType: "image/png", buffer: Buffer.from(stats.png, "base64") });
+    await page.locator('[aria-label^="查看reference"]').first().waitFor();
+    const edit = await draw();
+    assert.equal(edit.keyIndex, 2);
+    assert.deepEqual(edit.body.contents[0].parts[1], { inlineData: { mimeType: "image/png", data: stats.png } });
+    // A revoked key only affects its own models.
+    stats.revoked = 2;
+    await draw();
+    await expect(page.getByText(/密钥|API Key/).first()).toBeVisible();
+    await pick(known[0]);
+    assert.equal((await draw()).keyIndex, 0);
+    assert.equal(stats.paid.length, 9);
+    assert((await stored(page)).privateOk);
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("GPT, Grok and Banana keys side by side: every model uses its own key and endpoint, and a revoked key leaves the others working");
+    await context.close();
+}
 async function failureCheck() {
     const { context, stats } = await setup();
     const page = await context.newPage();
@@ -807,6 +887,7 @@ try {
     await manualCheck();
     await modelTableCheck();
     await rememberCheck();
+    await keysCheck();
     await failureCheck();
     await messageCheck();
     await canvasCheck();

@@ -1,9 +1,12 @@
 import { nanoid } from "nanoid";
 import { ImportError, listYurenImages, parseImageScores, sortImages, YUREN_ORIGIN, type ImagePlatform } from "@infinite-canvas/model-runtime/yuren-images";
-import type { ModelChannel, ModelGroup } from "@infinite-canvas/shared/channels";
+import type { ChannelModel, ModelChannel, ModelGroup } from "@infinite-canvas/shared/channels";
 import { encodeGroupModel, modelOptionName, useConfigStore, withChannels, type AiConfig } from "@workbench/stores/use-config-store";
 import { CANVAS_ORIGIN, credential, secretSlot } from "./browser";
 import { channels } from "./runtime";
+
+// Each kind of model usually has its own key. Say which one it is when it is pasted by hand.
+const keyLabels: Record<string, string> = { openai: "GPT ", grok: "Grok ", gemini: "Banana " };
 
 export type ImportDetails = { platform?: ImagePlatform; groupName?: string; expiresAt?: number; background?: boolean };
 
@@ -77,7 +80,7 @@ export async function importYurenKey(value: string, details: ImportDetails = {},
         const groupId = current?.groups[0].id ?? nanoid();
         const groupName = details.groupName?.trim();
         const name = groupName && !groupName.includes(key) ? groupName
-            : current?.groups[0].name || "生图 " + groupId.slice(0, 5);
+            : current?.groups[0].name || (keyLabels[platformOf(models) ?? ""] ?? "") + "生图 " + groupId.slice(0, 5);
         const channel: ModelChannel = {
             id: current?.id ?? "yuren-" + nanoid(),
             name: "YurenAPI",
@@ -92,16 +95,16 @@ export async function importYurenKey(value: string, details: ImportDetails = {},
     });
 }
 
-function platformOf(group: ModelGroup): ImagePlatform | undefined {
-    const scripts = new Set(group.models.map((item) => item.scriptId));
-    return scripts.size !== 1 ? undefined : scripts.has("grok-image") ? "grok" : "openai";
+function platformOf(models: ChannelModel[]) {
+    const [script, ...others] = new Set(models.map((item) => item.scriptId));
+    return others.length ? undefined : script?.replace("-image", "") as ImagePlatform | undefined;
 }
 
 export function refreshYurenKey(channel: ModelChannel, signal?: AbortSignal) {
     const group = channel.groups[0];
     const key = credential(group.id);
     if (!key) throw new ImportError("invalid");
-    return importYurenKey(key, { platform: platformOf(group) }, signal, channel.id);
+    return importYurenKey(key, { platform: platformOf(group.models) }, signal, channel.id);
 }
 
 // Runs once per page load, after the first render. A failed or empty answer keeps the saved list.
@@ -109,7 +112,7 @@ export async function refreshImageModels() {
     if (!(await imageScores()).size) return;
     for (const { id, groups: [group] } of useConfigStore.getState().config.channels) try {
         const key = credential(group.id);
-        if (key) await importYurenKey(key, { platform: platformOf(group), background: true }, undefined, id);
+        if (key) await importYurenKey(key, { platform: platformOf(group.models), background: true }, undefined, id);
     } catch { /* Updating by hand reports the reason. */ }
 }
 

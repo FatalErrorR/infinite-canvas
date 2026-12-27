@@ -3,7 +3,7 @@ import type { ImageModelRequest } from "@infinite-canvas/shared/model-execution"
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
 export const YUREN_ORIGIN = "https://yurenapi.cn";
-export type ImagePlatform = "openai" | "grok";
+export type ImagePlatform = "openai" | "grok" | "gemini";
 export const importErrors = {
     invalid: "请输入有效的 YurenAPI Key。",
     unauthorized: "API Key 无效或已撤销（401），请检查后重试。",
@@ -26,6 +26,13 @@ export class ImportError extends Error {
 // The gateway's Images endpoints accept gpt-image-* and grok-imagine-image*, so a
 // numbered release is usable as soon as it is listed. Grok also has unnumbered IDs.
 const knownGrok = new Set(["grok-imagine", "grok-imagine-edit", "grok-imagine-image", "grok-imagine-image-quality"]);
+const families = ["openai-image", "grok-image", "gemini-image"];
+// Antigravity groups list Gemini models without an owner, but cannot serve this endpoint.
+const imageOwners: Record<ImagePlatform, unknown[]> = {
+    openai: ["openai", "custom", undefined],
+    grok: ["grok", "xai", "custom", undefined],
+    gemini: ["google", "custom"],
+};
 
 function record(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -37,19 +44,19 @@ export function parseImageScores(data: unknown): Map<string, number> {
     return new Map(valid ? data.map((row) => [row.id, row.quality]) : []);
 }
 
-// GPT before Grok, then the higher version, then the higher score. A numbered model without
+// GPT, Grok, then Gemini (Banana); within each the higher version, then the higher score. A numbered model without
 // a score is new and goes first within its version; the edit-only model is always last.
 export function sortImages(models: ChannelModel[], scores: Map<string, number>): ChannelModel[] {
     return models.map((model) => {
         const id = model.name.toLowerCase();
-        const version = /image-(\d+(?:\.\d+)*)/.exec(id)?.[1];
+        const version = /(?:image|gemini|banana)-(\d+(?:\.\d+)*)/.exec(id)?.[1];
         return {
             model,
-            family: id.split("-")[0],
+            family: families.indexOf(model.scriptId ?? ""),
             version: version ?? (id === "grok-imagine-edit" ? "" : "0"),
             score: scores.get(id) ?? (version ? Number.MAX_SAFE_INTEGER : 0),
         };
-    }).sort((a, b) => a.family.localeCompare(b.family) || b.version.localeCompare(a.version, "en", { numeric: true }) || b.score - a.score)
+    }).sort((a, b) => a.family - b.family || b.version.localeCompare(a.version, "en", { numeric: true }) || b.score - a.score)
         .map(({ model }) => model);
 }
 
@@ -62,15 +69,15 @@ export function imageCatalog(data: unknown, platform?: ImagePlatform, scores = n
         const id = name.toLowerCase();
         if (!/^[a-z0-9][a-z0-9._-]*$/.test(id) || /(?:^|[._-])(video|vision|text|audio)(?:$|[._-])/.test(id)) continue;
         const provider = id.startsWith("gpt-image-") ? "openai"
-            : knownGrok.has(id) || id.startsWith("grok-imagine-image-") ? "grok" : null;
+            : knownGrok.has(id) || id.startsWith("grok-imagine-image-") ? "grok"
+                : /^gemini-\d.*-image|banana/.test(id) ? "gemini" : null;
         if (!provider || (platform && provider !== platform)) continue;
-        const owner = row.owned_by;
-        if (owner && owner !== "custom" && owner !== provider && !(provider === "grok" && owner === "xai")) continue;
+        if (!imageOwners[provider].includes(row.owned_by || undefined)) continue;
         const caps = record(row.capabilities) ? row.capabilities : row;
         const outputs = caps.output_modalities;
         const imageOutput = Array.isArray(outputs) && outputs.includes("image") && !outputs.includes("video");
         if ((outputs !== undefined && !imageOutput) || caps.image_generation === false) continue;
-        if (!/image-\d/.test(id) && !knownGrok.has(id) && !scores.has(id) && !imageOutput && caps.image_generation !== true) continue;
+        if (provider !== "gemini" && !/image-\d/.test(id) && !knownGrok.has(id) && !scores.has(id) && !imageOutput && caps.image_generation !== true) continue;
         if (!models.has(id)) models.set(id, { name, capability: "image", scriptId: provider + "-image" });
     }
     return [...models.values()];
@@ -81,8 +88,8 @@ export function validKey(value: unknown): value is string {
 }
 
 // Do not accept an absolute URL, proxy, endpoint override, cookies or redirects.
-function request(path: "models" | "images/edits" | "images/generations", key: string, signal: AbortSignal | undefined, body?: FormData | string) {
-    return fetch(YUREN_ORIGIN + "/v1/" + path, {
+function request(path: "v1/models" | "v1/images/edits" | "v1/images/generations" | `v1beta/models/${string}:generateContent`, key: string, signal: AbortSignal | undefined, body?: FormData | string) {
+    return fetch(YUREN_ORIGIN + "/" + path, {
         method: body ? "POST" : "GET",
         credentials: "omit",
         redirect: "error",
@@ -102,7 +109,7 @@ export async function listYurenImages(key: string, platform?: ImagePlatform, sig
     const timeout = AbortSignal.timeout(20_000);
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-        const response = await request("models", key, deadline);
+        const response = await request("v1/models", key, deadline);
         if (response.status === 401) throw new ImportError("unauthorized");
         if (response.status === 403) throw new ImportError("forbidden");
         if (response.status === 429) throw new ImportError("limited");
@@ -161,23 +168,63 @@ async function grokBody({ model, prompt, images, options }: ImageInput, toDataUr
     });
 }
 
+const geminiRatios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+
+async function geminiBody({ model, prompt, images, options }: ImageInput, toDataUrl: (blob: Blob) => Promise<string>) {
+    // Gemini 2.5 always draws 1K and rejects a size. For the others the gateway bills a
+    // request without a size as 2K although Gemini draws 1K, so state it.
+    const sizes = model.startsWith("gemini-2.5-") ? ["1K"] : ["1K", "2K", "4K"];
+    const size = options.resolution ?? "1K";
+    if (!sizes.includes(size)) throw new ModelExecutionError("MODEL_FAILED", "该 Banana 模型不支持所选分辨率，请改为 " + sizes.join("、") + " 或自动。");
+    if (options.ratio && !geminiRatios.includes(options.ratio)) {
+        throw new ModelExecutionError("MODEL_FAILED", "Banana 模型不支持所选宽高比或自定义尺寸，请改为 1:1、3:4、9:16、16:9 等比例。");
+    }
+    const references = await Promise.all(images.map(async (image) => {
+        const [header, data] = (await toDataUrl(image)).split(",");
+        return { inlineData: { mimeType: header.slice(5, -7), data } };
+    }));
+    return JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }, ...references] }],
+        generationConfig: {
+            responseModalities: ["TEXT", "IMAGE"],
+            imageConfig: {
+                aspectRatio: options.ratio,
+                imageSize: sizes.length > 1 ? size : undefined,
+            },
+        },
+    });
+}
+
+// Brings the answer into the shape of the Images endpoints. Drafts are marked as thoughts.
+function geminiImages({ candidates }: Record<string, unknown>) {
+    const parts = (Array.isArray(candidates) ? candidates : [])
+        .flatMap((item) => record(item) && record(item.content) && Array.isArray(item.content.parts) ? item.content.parts : []);
+    const images = parts.flatMap((part) => record(part) && !part.thought && record(part.inlineData) ? [{ b64_json: part.inlineData.data }] : []);
+    if (!images.length) throw new ModelExecutionError("MODEL_FAILED", "Banana 没有返回图片，提示词可能被安全策略拦截，请调整后重试。");
+    return images;
+}
+
 // This Web edition uses static, reviewed request builders. No dynamic script
 // (including a saved override of a built-in ID) is ever given the credential.
 export async function generateYurenImages(platform: ImagePlatform, key: string, input: ImageInput,
     toDataUrl: (blob: Blob) => Promise<string>, signal?: AbortSignal) {
-    const body = platform === "grok" ? await grokBody(input, toDataUrl) : openAIBody(input);
-    const timeout = platform === "openai" ? AbortSignal.timeout(600_000) : undefined;
+    const gemini = platform === "gemini";
+    const body = gemini ? await geminiBody(input, toDataUrl) : platform === "grok" ? await grokBody(input, toDataUrl) : openAIBody(input);
+    const path = gemini ? `v1beta/models/${encodeURIComponent(input.model)}:generateContent` as const : input.images.length ? "v1/images/edits" : "v1/images/generations";
+    const timeout = platform === "grok" ? undefined : AbortSignal.timeout(600_000);
     const deadline = timeout && signal ? AbortSignal.any([signal, timeout]) : (timeout ?? signal);
     try {
-        const response = await request(input.images.length ? "images/edits" : "images/generations", key, deadline, body);
+        const response = await request(path, key, deadline, body);
         if (response.status === 401) throw new ModelExecutionError("MODEL_INVALID_KEY");
         if (response.status === 403) throw new ModelExecutionError("MODEL_AUTH");
         if (response.status === 429) throw new ModelExecutionError("MODEL_LIMITED");
         if (!response.ok) throw new ModelExecutionError("MODEL_FAILED", "生图请求失败（HTTP " + response.status + "），请检查分组、参数和额度。");
         const result: unknown = await response.json();
-        if (!record(result) || result.error || (result.code !== undefined && result.code !== 0) || !Array.isArray(result.data)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+        if (!record(result) || result.error || (result.code !== undefined && result.code !== 0)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+        const data = gemini ? geminiImages(result) : result.data;
+        if (!Array.isArray(data)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
         const urls: string[] = [];
-        for (const item of result.data) {
+        for (const item of data) {
             if (!record(item)) continue;
             if (typeof item.b64_json === "string" && item.b64_json && !item.b64_json.includes(key)) {
                 const mime = item.b64_json.startsWith("/9j/") ? "jpeg" : item.b64_json.startsWith("UklGR") ? "webp" : "png";
