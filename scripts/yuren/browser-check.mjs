@@ -1,0 +1,605 @@
+import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
+import { join, resolve, extname } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+
+const root = resolve(import.meta.dirname, "../..");
+const frontend = process.env.YUREN_FRONTEND || root;
+const mainDist = process.env.YUREN_DIST;
+if (mainDist && !existsSync(join(mainDist, "index.html"))) throw new Error("Set YUREN_DIST to a built dashboard directory");
+const { chromium, expect } = createRequire(join(frontend, "package.json"))("@playwright/test");
+const canvasDist = join(root, "apps/web/dist");
+const report = process.env.CANVAS_REPORT;
+if (report) mkdirSync(report, { recursive: true });
+const SITE = "https://yurenapi.cn";
+const CANVAS = "https://canvas.yurenapi.com";
+const USER = { id: 1, username: "test", email: "test@example.org", role: "user", balance: 9, concurrency: 2, status: "active", allowed_groups: null, created_at: "2026-01-01T00:00:00Z" };
+const groups = [
+    { id: 1, platform: "openai", name: "Text", status: "active", allow_responses_image_generation_tool: true },
+    { id: 2, platform: "openai", name: "生图工作室", status: "active", allow_image_generation: true },
+    { id: 3, platform: "grok", name: "Grok Studio", status: "active", allow_image_generation: true },
+    { id: 4, platform: "openai", name: "Expired", status: "inactive", allow_image_generation: true },
+    { id: 5, platform: "anthropic", name: "Image", status: "active", allow_image_generation: true },
+];
+const known = ["gpt-image-2", "gpt-image-1", "gpt-image-1.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"];
+const grok = ["grok-imagine-image", "grok-imagine-image-2.0", "grok-imagine-image-quality", "grok-imagine", "grok-imagine-edit"];
+const noise = [
+    { id: "gpt-5", capabilities: { input_modalities: ["image"], output_modalities: ["text"] } },
+    { id: "unknown-image" }, { id: "gpt-image-foo" }, { id: "gpt-image-vision", capabilities: { image_generation: true } },
+    { id: "image-to-video" }, { id: "grok-imagine-video-1.5" }, { id: "gpt-image-1-mini", capabilities: { output_modalities: ["text"] } },
+];
+const models = [...known, known[0], ...grok].map(id => ({ id, owned_by: id.startsWith("grok") ? "xai" : "openai" })).concat(noise);
+const checks = [];
+function pass(label) {
+    checks.push(label);
+    console.log("PASS", label);
+}
+const data = (data) => ({ json: { code: 0, data } });
+const at = (page, name) => page.locator('[data-test="' + name + '"]');
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const keys = [randomUUID(), randomUUID(), randomUUID()];
+const leaks = [];
+function inspect(value, source) {
+    if (keys.some(key => String(value).includes(key))) leaks.push(source);
+}
+const csp = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: data: https:; connect-src 'self' https://yurenapi.cn https://raw.githubusercontent.com data: blob:; worker-src 'self' blob:; font-src 'self' data:";
+const browser = await chromium.launch({headless: true});
+async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
+    const context = await browser.newContext({
+        viewport: mobile ? { width: 390, height: 844 } : { width: 1360, height: 910 },
+        isMobile: mobile, hasTouch: mobile, locale: lang === "zh" ? "zh-CN" : "en-US",
+        serviceWorkers: "block",
+    });
+    context.setDefaultTimeout(10000);
+    const stats = { status: 200, modelData: models, models: 0, paid: [], creates: 0, groupId: 0, mode, errors: [] };
+    await context.addInitScript(({ site, user, lang, mode }) => {
+        if (location.origin === site) {
+            localStorage.setItem("sub2api_locale", lang);
+            localStorage.setItem("auth_user", JSON.stringify(user));
+            localStorage.setItem("auth_token", "e2e-only");
+            localStorage.setItem("user_guide_1_user_v4_interactive", "true");
+            if (mode === "blocked") window.open = () => null;
+            Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { window.testCopy = value; } } });
+        }
+    }, { site: SITE, user: USER, lang, mode });
+    context.on("page", page => {
+        page.on("console", msg => {
+            inspect(msg.text(), "console");
+            if (msg.type() === "error" && /content security policy|uncaught/i.test(msg.text())) stats.errors.push(msg.text().slice(0, 90));
+        });
+        page.on("pageerror", err => {
+            inspect(err.message, "exception");
+            stats.errors.push(err.name + " " + err.message.slice(0, 100));
+        });
+    });
+    await context.route("**/*", async route => {
+        const req = route.request();
+        const url = new URL(req.url());
+        const { origin, pathname } = url;
+        const headers = req.headers();
+        inspect(url.href, "url");
+        inspect(req.postData(), "payload");
+        const api = origin === SITE && ["/v1/models", "/v1/images/generations", "/v1/images/edits"].includes(pathname);
+        for (const [name, val] of Object.entries(headers)) if (name !== "authorization" || !api) inspect(val, "header-" + name);
+        if (api) {
+            if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": CANVAS, "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST" } });
+            const keyIndex = keys.findIndex(key => headers.authorization === "Bearer " + key);
+            if (keyIndex < 0 || headers.referer || headers.cookie) leaks.push("incorrect-auth-context");
+            const cors = { "access-control-allow-origin": CANVAS };
+            if (pathname === "/v1/models") {
+                stats.models++;
+                if (req.method() !== "GET") leaks.push("invalid-list-method");
+                if (stats.status === "offline") return route.abort("failed");
+                if (stats.status === "hang") return;
+                if (stats.status === 302) return route.fulfill({ status: 302, headers: { ...cors, location: "https://example.org/blocked-redirect" } });
+                return route.fulfill({ headers: cors, status: stats.status, json: stats.status === 200 ? { object: "list", data: stats.modelData } : { error: { message: keys[0] } } });
+            }
+            const mime = headers["content-type"];
+            const multipart = mime?.startsWith("multipart/form-data");
+            const body = multipart ? req.postDataBuffer().toString("latin1") : req.postDataJSON();
+            stats.paid.push({ path: pathname, keyIndex, multipart, body, method: req.method() });
+            return route.fulfill({ headers: cors, json: { data: [{ b64_json: stats.png }] } });
+        }
+        if (origin === SITE && pathname === "/setup/status") return route.fulfill({ json: { needs_setup: false, step: "done" } });
+        if (origin === SITE && pathname.startsWith("/api/")) {
+            const path = pathname.replace(/^\/api\/v1/, "");
+            if (path === "/keys" && req.method() === "POST") {
+                const input = req.postDataJSON();
+                stats.creates++;
+                stats.groupId = input.group_id;
+                return route.fulfill(data({ id: 9, ...input, key: keys[input.group_id === 3 ? 1 : 0] }));
+            }
+            const results = {
+                "/auth/me": USER,
+                "/groups/available": groups,
+                "/settings/public": { site_name: "YurenAPI", custom_menu_items: [], custom_endpoints: [], table_page_size_options: [10,20], hide_ccs_import_button: false },
+                "/announcements": [], "/subscriptions/progress": [], "/subscriptions/active": [], "/groups/rates": {},
+                "/usage/dashboard/stats": { today_requests: 0, total_requests: 0, total_tokens: 0, today_tokens: 0, total_cost: 0, today_cost: 0 },
+                "/usage/dashboard/trend": { trend: [] }, "/usage/dashboard/models": { models: [] },
+                "/usage": { items: [], total: 0 }, "/keys": { items: [], total: 0 },
+            };
+            return route.fulfill(data(results[path] ?? {}));
+        }
+        if (origin === "https://raw.githubusercontent.com") return route.fulfill({ json: [], headers: { "access-control-allow-origin": "*" } });
+        if (![SITE, CANVAS].includes(origin)) {
+            if (pathname === "/blocked-redirect") leaks.push("followed-redirect");
+            return route.abort();
+        }
+        if (origin === CANVAS && process.env.CANVAS_LIVE === "1") {
+            if (leaks.length || req.method() !== "GET" || headers.authorization) return route.abort();
+            return route.continue();
+        }
+        if (origin === SITE && !mainDist) return route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Mock opener</title>" });
+        const file = join(origin === SITE ? mainDist : canvasDist, extname(pathname) ? pathname : "index.html");
+        if (!existsSync(file)) return route.fulfill({ status: 404, body: "" });
+        return route.fulfill({ path: file, headers: origin === CANVAS ? { "content-security-policy": csp, "referrer-policy": "no-referrer" } : {} });
+    });
+    return { context, stats };
+}
+
+async function prepare({ context, stats }, isGrok = false) {
+    const page = await context.newPage();
+    await page.goto(SITE + "/dashboard");
+    await at(page, "quick-connect-open").click();
+    await at(page, "quick-connect-channel").selectOption("image");
+    const select = at(page, "quick-connect-group");
+    assert.equal(await select.locator("option").count(), 2);
+    await select.selectOption(isGrok ? "3" : "2");
+    await at(page, "quick-connect-submit").click();
+    await at(page, "quick-connect-image-ready").waitFor();
+    assert.equal(context.pages().length, 1);
+    assert.equal(stats.creates, 1);
+    assert.equal(stats.groupId, isGrok ? 3 : 2);
+    await expect(at(page, "import-canvas")).toBeVisible();
+    return page;
+}
+async function handoff(page) {
+    const next = page.waitForEvent("popup");
+    await at(page, "import-canvas").click();
+    return next;
+}
+async function snap(page, name) {
+    if (!report) return;
+    inspect(await page.locator("body").innerText(), "visible");
+    assert.equal(leaks.length, 0);
+    assert(!await page.locator('input[type="password"]').evaluateAll(fields => fields.some(field => field.value)));
+    await page.screenshot({ path: join(report, name + ".png"), animations: "disabled" });
+}
+async function stored(page) {
+    return page.evaluate(async secrets => {
+        const local = Object.entries(localStorage);
+        const slots = local.filter(([name]) => name.startsWith("infinite-canvas-v1:yuren-key:"));
+        const safe = value => !secrets.some(key => JSON.stringify(value)?.includes(key));
+        let privateOk = safe(local.filter(([name]) => !name.startsWith("infinite-canvas-v1:yuren-key:"))) && safe(Object.entries(sessionStorage));
+        let channels = [];
+        for (const { name } of await indexedDB.databases()) {
+            const db = await new Promise((resolve, reject) => { const open = indexedDB.open(name); open.onsuccess = () => resolve(open.result); open.onerror = reject; });
+            for (const table of db.objectStoreNames) {
+                const rows = await new Promise((resolve, reject) => { const find = db.transaction(table).objectStore(table).getAll(); find.onsuccess = () => resolve(find.result); find.onerror = reject; });
+                if (!safe(rows)) privateOk = false;
+                if (table === "channels") channels = rows.flat();
+            }
+            db.close();
+        }
+        const prefs = JSON.parse(localStorage.getItem("infinite-canvas-v1:ai_config_store") || "{}");
+        return { privateOk, count: slots.length, valid: slots.every(([, value]) => secrets.includes(value)), channels: channels.length,
+            models: channels.map(item => item.groups.flatMap(group => group.models.map(model => model.name))),
+            chosen: prefs.state?.config.imageModel, detached: !window.opener, fits: document.body.scrollWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth };
+    }, keys);
+}
+
+async function testImageCalls(page, stats, isGrok) {
+    stats.png = await page.evaluate(() => {
+        const c = document.createElement("canvas");
+        c.width = c.height = 1024;
+        const ctx = c.getContext("2d");
+        const fill = ctx.createLinearGradient(0, 0, 1024, 1024);
+        fill.addColorStop(0, "#8fd3f4");
+        fill.addColorStop(1, "#354688");
+        ctx.fillStyle = fill;
+        ctx.fillRect(0, 0, 1024, 1024);
+        ctx.fillStyle = "#f8c397";
+        ctx.beginPath();
+        ctx.arc(618, 372, 160, 0, Math.PI * 2);
+        ctx.fill();
+        return c.toDataURL("image/png").split(",")[1];
+    });
+    const model = isGrok ? grok[0] : known[0];
+    const prompt = page.locator('[contenteditable="true"]').first();
+    const results = page.locator('img[alt^="生成结果"]');
+    const submit = button(page, "生成");
+    await prompt.fill("A blue sky with an orange sun");
+    await submit.click();
+    await expect.poll(() => stats.paid.length).toBe(1);
+    const creation = stats.paid[0];
+    assert.equal(creation.path, "/v1/images/generations");
+    assert.equal(creation.keyIndex, Number(isGrok));
+    assert.equal(creation.method, "POST");
+    assert.equal(creation.multipart, false);
+    assert.equal(creation.body.model, model);
+    assert.equal(creation.body.n, 1);
+    assert.equal(creation.body.prompt, "A blue sky with an orange sun");
+    if (isGrok) assert.equal(creation.body.response_format, "b64_json");
+    else assert.equal(creation.body.size, "1024x1024");
+    await expect(results.first()).toBeVisible();
+    await page.locator('input[type="file"][accept="image/*"]').first().setInputFiles({ name: "reference.png", mimeType: "image/png", buffer: Buffer.from(stats.png, "base64") });
+    await page.locator('[aria-label^="查看reference"]').first().waitFor();
+    await prompt.fill("Add a small white cloud");
+    await submit.click();
+    await expect.poll(() => stats.paid.length).toBe(2);
+    const edit = stats.paid[1];
+    assert.equal(edit.path, "/v1/images/edits");
+    assert.equal(edit.method, "POST");
+    assert.equal(edit.keyIndex, Number(isGrok));
+    assert.equal(edit.multipart, !isGrok);
+    if (isGrok) {
+        assert.equal(edit.body.model, model);
+        assert.equal(edit.body.image?.type, "image_url");
+        assert(edit.body.image.url.startsWith("data:image/png;base64,"));
+        assert(edit.body.prompt.endsWith("Add a small white cloud"));
+    } else {
+        assert(edit.body.includes('name="image"; filename="ref.png"'));
+        assert(edit.body.includes("Content-Type: image/png"));
+        assert(edit.body.includes("Add a small white cloud"));
+        assert(edit.body.includes(model));
+    }
+    await expect(results).toHaveCount(2);
+    await page.reload();
+    await expect(results).toHaveCount(2);
+    assert((await stored(page)).privateOk);
+    assert.equal(stats.paid.length, 2);
+    pass((isGrok ? "Grok JSON" : "OpenAI JSON/multipart") + " generation, reference editing and saved results (simulated)");
+}
+
+const connect = async (page) => {
+    await page.goto(CANVAS + "/connect");
+    await page.locator("#yuren-key").waitFor();
+};
+async function submitKey(page, value = keys[0]) {
+    await page.locator("#yuren-key").fill(value);
+    await page.locator('form button[type="submit"]').click();
+}
+async function imported(page) {
+    await page.waitForURL(CANVAS + "/create**");
+    await page.locator('[contenteditable="true"]').first().waitFor();
+}
+async function manualCheck() {
+    const { context, stats } = await setup({ mode: "blocked" });
+    if (mainDist) {
+        const main = await prepare({ context, stats });
+        await at(main, "import-canvas").click();
+        await expect(at(main, "canvas-status")).toContainText("阻止");
+        await at(main, "copy-image-key").click();
+        await expect.poll(() => main.evaluate(secret => window.testCopy === secret, keys[0])).toBe(true);
+        await at(main, "import-canvas").click();
+        assert.equal(stats.creates, 1);
+        assert.equal(context.pages().length, 1);
+        pass("Blocked popup and copy/retry with one key");
+    }
+    const page = await context.newPage();
+    await page.goto(CANVAS + "/");
+    await button(page, "连接 YurenAPI · 导入 API Key").click();
+    await expect(page.locator("#yuren-key")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#yuren-key")).toHaveCount(0);
+    await page.evaluate(() => localStorage.setItem("infinite-canvas-v1:theme_store", JSON.stringify({ state: { baseTheme: "light", selection: null }, version: 1 })));
+    await connect(page);
+    await snap(page, "manual-light");
+    await submitKey(page);
+    await imported(page);
+    const original = await stored(page);
+    assert.equal(original.count, 1);
+    assert.deepEqual(original.models, [[...known, ...grok]]);
+    assert.ok(original.chosen.endsWith("::gpt-image-2"));
+    await page.close();
+    const reopened = await context.newPage();
+    await connect(reopened);
+    const restored = await stored(reopened);
+    assert.deepEqual(restored, original);
+    pass("Keyboard dismissal, manual import, light theme and reopening");
+    stats.modelData = models.filter(m => m.id !== "gpt-image-1");
+    await submitKey(reopened);
+    await imported(reopened);
+    const updated = await stored(reopened);
+    assert.equal(updated.chosen, original.chosen);
+    assert.equal(updated.count, 1);
+    assert.equal(updated.channels, 1);
+    assert.equal(updated.models[0].length, original.models[0].length - 1);
+    stats.modelData = [{ id: "gpt-image-1", owned_by: "custom" }];
+    await connect(reopened);
+    await button(reopened, "更新模型").click();
+    await imported(reopened);
+    const refreshed = await stored(reopened);
+    assert.deepEqual(refreshed.models, [["gpt-image-1"]]);
+    assert.equal(refreshed.chosen.split("::")[0], original.chosen.split("::")[0]);
+    assert(refreshed.chosen.endsWith("::gpt-image-1"));
+    await connect(reopened);
+    stats.modelData = [{ id: "grok-imagine-image", owned_by: "xai" }];
+    await submitKey(reopened, keys[1]);
+    await imported(reopened);
+    const more = await stored(reopened);
+    assert(more.privateOk && more.valid && more.chosen.endsWith("::grok-imagine-image"));
+    assert.equal(more.channels, 2);
+    assert.equal(more.count, 2);
+    assert.deepEqual(more.models, [["gpt-image-1"], ["grok-imagine-image"]]);
+    await connect(reopened);
+    await button(reopened, "移除密钥").last().click();
+    await button(reopened, "确认移除").click();
+    await expect(button(reopened, "确认移除")).toHaveCount(0);
+    await expect(button(reopened, "移除密钥")).toHaveCount(1);
+    assert.deepEqual(await stored(reopened), refreshed);
+    await button(reopened, "移除密钥").click();
+    await button(reopened, "确认移除").click();
+    await expect(button(reopened, "确认移除")).toHaveCount(0);
+    await expect(button(reopened, "移除密钥")).toHaveCount(0);
+    await connect(reopened);
+    const clean = await stored(reopened);
+    assert(clean.privateOk && clean.channels === 0 && clean.count === 0 && !clean.chosen);
+    assert.equal(stats.paid.length, 0);
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("Same-key update, model refresh, two credentials, preserve other channel and remove from both stores");
+    await context.close();
+}
+async function failureCheck() {
+    const { context, stats } = await setup();
+    const page = await context.newPage();
+    await connect(page);
+    await submitKey(page);
+    await imported(page);
+    const old = await stored(page);
+    await connect(page);
+    const warning = page.locator("form [role=alert]");
+    const failures = [[401, "401"], [403, "403"], [429, "429"], [503, "服务返回异常"], ["offline", "无法连接"], [302, "无法连接"], [200, "没有可用"], ["hang", "超时"]];
+    stats.modelData = noise;
+    await page.evaluate(() => {
+        const original = AbortSignal.timeout.bind(AbortSignal);
+        AbortSignal.timeout = ms => original(ms === 20_000 ? 250 : ms);
+    });
+    for (const [status, hint] of failures) {
+        stats.status = status;
+        const calls = stats.models;
+        await submitKey(page, keys[1]);
+        await expect(warning).toContainText(hint);
+        await expect(button(page, "重试导入")).toBeVisible();
+        assert.equal(stats.models, calls + 1);
+        assert.deepEqual(await stored(page), old);
+        inspect(await page.locator("body").innerText(), "api-error");
+    }
+    pass("401/403/429/503, network error, redirect denied, no compatible models, simulated 20s timeout and safe errors");
+    stats.status = 200;
+    stats.modelData = [{ id: "gpt-image-1.5" }];
+    await page.evaluate(() => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+            if (window.failAt && name.startsWith("infinite-canvas-v1:" + window.failAt)) throw new DOMException("Full", "QuotaExceededError");
+            return write.call(this, name, value);
+        };
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+            if (window.failAt === "idb" && this.name === "channels") throw new DOMException("Full", "QuotaExceededError");
+            return put.apply(this, args);
+        };
+    });
+    for (const failure of ["yuren-key:", "idb", "ai_config_store"]) {
+        await page.evaluate(mode => { window.failAt = mode; }, failure);
+        const calls = stats.models;
+        await submitKey(page, keys[1]);
+        await expect.poll(() => stats.models).toBe(calls + 1);
+        await expect(warning).toContainText("无法保存");
+        await expect(button(page, "重试导入")).toBeEnabled();
+        assert.deepEqual(await stored(page), old);
+    }
+    await page.evaluate(() => { window.failAt = null; });
+    await button(page, "重试导入").click();
+    await imported(page);
+    const updated = await stored(page);
+    assert.equal(updated.count, 2);
+    assert(updated.privateOk && updated.valid && updated.chosen.endsWith("::gpt-image-1.5"));
+    assert.equal(stats.paid.length, 0);
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("localStorage secret and preference failures, IndexedDB failure, rollback and successful retry");
+    await context.close();
+}
+
+async function messageCheck() {
+    const fixture = await setup();
+    const { context, stats } = fixture;
+    if (mainDist) {
+        const main = await prepare(fixture);
+        stats.status = 403;
+        let popup = await handoff(main);
+        await expect(at(main, "canvas-status")).toContainText("未完成");
+        await expect(popup.getByRole("alert")).toContainText("403");
+        const denied = await stored(popup);
+        assert.equal(denied.count, 0);
+        assert(denied.detached);
+        await popup.close();
+        stats.status = "hang";
+        popup = await handoff(main);
+        await expect.poll(() => stats.models).toBe(2);
+        await at(main, "import-canvas").click();
+        await expect(popup.getByRole("alert")).toContainText("连接已结束");
+        assert((await stored(popup)).detached);
+        await popup.close();
+        stats.status = 200;
+        popup = await handoff(main);
+        await imported(popup);
+        assert.equal(stats.creates, 1);
+        assert.equal(stats.models, 3);
+        assert.equal(stats.paid.length, 0);
+        await popup.close();
+        pass("Failure and cancellation allow retry with the same key; only one dashboard key created");
+    }
+    const calls = stats.models;
+    const opener = await context.newPage();
+    await opener.goto(SITE + "/dashboard");
+    await opener.evaluate(canvas => {
+        window.challenges = [];
+        window.results = [];
+        addEventListener("message", e => {
+            if (e.origin !== canvas || e.source !== window.current) return;
+            if (e.data?.type === "yuren.canvas.ready") window.challenges.push(e.data);
+            if (e.data?.type === "yuren.canvas.result") window.results.push(e.data);
+        });
+    }, CANVAS);
+    const openChallenge = async (number) => {
+        const ready = opener.waitForEvent("popup");
+        await opener.evaluate(canvas => { window.current = window.open(canvas + "/connect", "_blank"); }, CANVAS);
+        const child = await ready;
+        await opener.waitForFunction(n => window.challenges.length === n, number);
+        return child;
+    };
+    const send = async (n, patch = {}, duplicate = false) => opener.evaluate(({ n, canvas, key, patch, duplicate }) => {
+        const envelope = { ...window.challenges[n], type: "yuren.canvas.import", key, platform: "openai", groupName: "Studio", ...patch };
+        window.current.postMessage(envelope, canvas);
+        if (duplicate) window.current.postMessage(envelope, canvas);
+    }, { n, canvas: CANVAS, key: keys[0], patch, duplicate });
+    const child = await openChallenge(1);
+    const challenge = await opener.evaluate(() => window.challenges[0]);
+    const ttl = await child.evaluate(exp => exp - Date.now(), challenge.expiresAt);
+    assert(ttl > 115000 && ttl <= 120000);
+    assert.equal(challenge.version, 1);
+    assert.match(challenge.nonce, /^[0-9a-f-]{36}$/);
+    await child.evaluate(({ challenge, key, site }) => {
+        const data = { ...challenge, type: "yuren.canvas.import", key, platform: "openai", groupName: "Untrusted" };
+        for (const [source, origin] of [[window, site], [window.opener, "https://yurenapi.cn.example.org"], [null, site]]) {
+            dispatchEvent(new MessageEvent("message", { source, origin, data }));
+        }
+    }, { challenge, key: keys[1], site: SITE });
+    for (const bad of [{ version: 2 }, { expiresAt: Date.now() - 10 }, { nonce: randomUUID() }, { platform: "unknown" }, { baseUrl: "https://example.org" }, { groupName: null }, { key: "" }]) await send(0, bad);
+    await child.getByRole("status").filter({ hasText: "正在等待" }).waitFor();
+    assert.equal(stats.models, calls);
+    await send(0, {}, true);
+    await imported(child);
+    await opener.waitForFunction(() => window.results.length === 1);
+    assert.equal(stats.models, calls + 1);
+    assert((await stored(child)).detached);
+    await child.close();
+    const next = await openChallenge(2);
+    const challenge2 = await opener.evaluate(() => window.challenges[1]);
+    assert.notEqual(challenge.nonce, challenge2.nonce);
+    await send(0);
+    await next.getByRole("status").filter({ hasText: "正在等待" }).waitFor();
+    await next.evaluate(exp => { Date.now = () => exp + 1; }, challenge2.expiresAt);
+    await send(1);
+    await expect(next.getByRole("alert")).toContainText("连接已结束");
+    assert((await stored(next)).detached);
+    assert.equal(stats.models, calls + 1);
+    assert.equal(stats.paid.length, 0);
+    assert.deepEqual(leaks, []);
+    assert.deepEqual(stats.errors, []);
+    pass("Verified 120s challenge, wrong source and origin, malformed messages, duplicates, previous nonce and expiry");
+    await context.close();
+}
+
+async function canvasCheck() {
+    const { context, stats } = await setup();
+    const page = await context.newPage();
+    if (process.env.CANVAS_LIVE !== "1") {
+        await page.goto(CANVAS + "/connect?baseUrl=https%3A%2F%2Fexample.org&apiKey=DISABLED#api_key=DISABLED");
+        await page.locator("#yuren-key").waitFor();
+        assert.equal(page.url(), CANVAS + "/connect");
+        assert.equal(stats.models, 0);
+        assert.equal((await stored(page)).count, 0);
+    }
+    await connect(page);
+    await submitKey(page);
+    await imported(page);
+    await page.goto(CANVAS + "/create?run=1&prompt=Do%20not%20submit");
+    await page.locator('[contenteditable="true"]').first().waitFor();
+    await page.waitForURL(CANVAS + "/create?session=*");
+    assert.equal(stats.paid.length, 0);
+    await page.goto(CANVAS + "/canvas");
+    await button(page, "新建画布").first().click();
+    await page.waitForURL(CANVAS + "/canvas/*");
+    const nodes = page.locator("[data-node-id]");
+    const action = name => page.locator('[data-canvas-action="' + name + '"]');
+    await action("create:text").click();
+    await expect(nodes).toHaveCount(1);
+    await action("create:image").click();
+    await expect(nodes).toHaveCount(2);
+    await action("builtin:undo").click();
+    await expect(nodes).toHaveCount(1);
+    await action("builtin:redo").click();
+    await expect(nodes).toHaveCount(2);
+    const ids = await nodes.evaluateAll(items => items.map(x => x.dataset.nodeId).sort());
+    await page.getByText("已保存", { exact: true }).first().waitFor();
+    await snap(page, "canvas-project");
+    await page.reload();
+    await expect(nodes).toHaveCount(2);
+    assert.deepEqual(await nodes.evaluateAll(items => items.map(x => x.dataset.nodeId).sort()), ids);
+    const url = page.url();
+    await connect(page);
+    await button(page, "移除密钥").click();
+    await button(page, "确认移除").click();
+    await expect(button(page, "确认移除")).toHaveCount(0);
+    await page.goto(url);
+    await expect(nodes).toHaveCount(2);
+    assert.equal((await stored(page)).count, 0);
+    assert.equal(stats.paid.length, 0);
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("URL autostart blocked, real canvas project, text/image nodes, undo/redo, reload and retention after credential removal");
+    await context.close();
+}
+
+async function run(mobile) {
+    const fixture = await setup({ mobile, lang: mobile ? "en" : "zh" });
+    const { context, stats } = fixture;
+    let page;
+    if (mainDist) {
+        const main = await prepare(fixture, mobile);
+        await snap(main, mobile ? "dashboard-mobile-en" : "dashboard-zh");
+        page = await handoff(main);
+        await page.waitForURL(CANVAS + "/create**");
+        await expect(at(main, "canvas-status")).toContainText(mobile ? "saved" : "已保存");
+    } else {
+        page = await context.newPage();
+        stats.modelData = models.filter(row => row.owned_by !== (mobile ? "openai" : "xai"));
+        await connect(page);
+        await submitKey(page, keys[Number(mobile)]);
+        await imported(page);
+    }
+    const state = await stored(page);
+    assert(state.privateOk && state.fits && state.detached && state.valid);
+    assert.equal(state.channels, 1);
+    assert.equal(state.count, 1);
+    assert.deepEqual(state.models, [mobile ? grok : known]);
+    assert.equal(stats.paid.length, 0);
+    assert.equal(stats.models, 1);
+    await snap(page, mobile ? "canvas-mobile" : "canvas-desktop");
+    pass((mobile ? "Mobile Grok" : "Desktop OpenAI") + " import, model filtering, storage and no paid calls");
+    await page.reload();
+    await page.locator('[contenteditable="true"]').first().waitFor();
+    assert.equal((await stored(page)).chosen, state.chosen);
+    assert.equal(stats.models, 1);
+    await testImageCalls(page, stats, mobile);
+    assert.equal(leaks.length, 0);
+    assert.deepEqual(stats.errors, []);
+    await context.close();
+}
+try {
+    await run(false);
+    await run(true);
+    await manualCheck();
+    await failureCheck();
+    await messageCheck();
+    await canvasCheck();
+    assert.deepEqual(leaks, []);
+    if (report) writeFileSync(join(report, "browser-check.json"), JSON.stringify({ checks, leaks, simulated: true, liveCanvas: process.env.CANVAS_LIVE === "1", dashboardFixture: Boolean(mainDist) }, null, 2));
+} catch (error) {
+    let message = error.message;
+    for (const secret of keys) message = message.replaceAll(secret, "[redacted]");
+    console.error(message.slice(0, 1200), error.stack?.split("\n").filter(line => line.includes("browser-check.mjs")).slice(-4));
+    for (const context of browser.contexts()) for (const page of context.pages()) {
+        const summary = await page.locator("body").innerText({ timeout: 1500 }).catch(() => "");
+        inspect(summary, "visible-error");
+        if (!leaks.length) console.error(new URL(page.url()).pathname, summary.slice(-280));
+    }
+    process.exitCode = 1;
+} finally {
+    await browser.close();
+}
