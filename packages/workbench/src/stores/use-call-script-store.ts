@@ -67,6 +67,6 @@ export function setPluginCallScripts(pluginScripts: CallScript[]) {
 }
 
 export function listCallScripts(saved: CallScript[] = useCallScriptStore.getState().scripts, removedBuiltinIds: string[] = useCallScriptStore.getState().removedBuiltinIds, pluginScripts: CallScript[] = useCallScriptStore.getState().pluginScripts): CallScript[] {
-    if (network?.kind === "browser") return builtinCallScripts.filter((script) => script.id === "openai-image" || script.id === "grok-image");
+    if (network?.kind === "browser") return builtinCallScripts;
     return [...builtinCallScripts.filter((script) => !removedBuiltinIds.includes(script.id)), ...pluginScripts, ...saved];
 }
