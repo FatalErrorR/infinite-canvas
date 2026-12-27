@@ -1,35 +1,25 @@
-import { PluginPageView } from "@infinite-canvas/workbench/components/plugins/plugin-contributions";
-import { createBrowserRouter, Outlet } from "react-router-dom";
-
+import { createBrowserRouter } from "react-router-dom";
 import { YurenConnectPage } from "@infinite-canvas/workbench/components/layout/yuren-channels";
-import UserLayout from "@infinite-canvas/workbench/layouts/user-layout";
-import AssetsPage from "@infinite-canvas/workbench/pages/assets";
-import CanvasPage from "@infinite-canvas/workbench/pages/canvas";
-import CanvasProjectPage from "@infinite-canvas/workbench/pages/canvas/project";
-import CreatePage from "@infinite-canvas/workbench/pages/create";
-import CreateHistoryPage from "@infinite-canvas/workbench/pages/create/history";
-import HomePage from "@infinite-canvas/workbench/pages/home";
-import NotFound from "@infinite-canvas/workbench/pages/not-found";
-import PromptsPage from "@infinite-canvas/workbench/pages/prompts";
+import { Toaster } from "@infinite-canvas/workbench/components/ui/sonner";
 
+// Let the credential popup complete its handshake without downloading the editor.
 export const router = createBrowserRouter([
+    { path: "/connect", element: <><YurenConnectPage /><Toaster /></> },
     {
-        element: (
-            <UserLayout>
-                <Outlet />
-            </UserLayout>
-        ),
+        lazy: () => import("./layout"),
+        hydrateFallbackElement: <div role="status" className="grid h-dvh place-items-center text-sm text-muted-foreground">正在打开无限画布…</div>,
+        errorElement: <main className="grid h-dvh place-items-center text-sm">
+            <p>画布加载失败，请检查网络后<button className="ml-1 underline" onClick={() => location.reload()}>重新加载</button>。</p>
+        </main>,
         children: [
-            { path: "/extensions/:pageId", element: <PluginPageView /> },
-            { path: "/", element: <HomePage /> },
-            { path: "/connect", element: <YurenConnectPage /> },
-            { path: "/create/history", element: <CreateHistoryPage /> },
-            { path: "/create", element: <CreatePage /> },
-            { path: "/assets", element: <AssetsPage /> },
-            { path: "/prompts", element: <PromptsPage /> },
-            { path: "/canvas", element: <CanvasPage /> },
-            { path: "/canvas/:id", element: <CanvasProjectPage /> },
-            { path: "*", element: <NotFound /> },
+            { path: "/", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/home")).default }) },
+            { path: "/create", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/create")).default }) },
+            { path: "/create/history", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/create/history")).default }) },
+            { path: "/assets", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/assets")).default }) },
+            { path: "/prompts", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/prompts")).default }) },
+            { path: "/canvas", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/canvas")).default }) },
+            { path: "/canvas/:id", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/canvas/project")).default }) },
+            { path: "*", lazy: async () => ({ Component: (await import("@infinite-canvas/workbench/pages/not-found")).default }) },
         ],
     },
 ]);

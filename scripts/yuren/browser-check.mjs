@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { join, resolve, extname } from "node:path";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -11,6 +11,8 @@ if (mainDist && !existsSync(join(mainDist, "index.html"))) throw new Error("Set 
 const { chromium, expect } = createRequire(join(frontend, "package.json"))("@playwright/test");
 const canvasDist = join(root, "apps/web/dist");
 const report = process.env.CANVAS_REPORT;
+const live = process.env.CANVAS_LIVE === "1";
+const assets = new Map();
 if (report) mkdirSync(report, { recursive: true });
 const SITE = "https://yurenapi.cn";
 const CANVAS = "https://canvas.yurenapi.com";
@@ -51,7 +53,7 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
         isMobile: mobile, hasTouch: mobile, locale: lang === "zh" ? "zh-CN" : "en-US",
         serviceWorkers: "block",
     });
-    context.setDefaultTimeout(10000);
+    context.setDefaultTimeout(live ? 120000 : 10000);
     const stats = { status: 200, modelData: models, models: 0, paid: [], creates: 0, groupId: 0, mode, errors: [] };
     await context.addInitScript(({ site, user, lang, mode }) => {
         if (location.origin === site) {
@@ -63,6 +65,19 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
             Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { window.testCopy = value; } } });
         }
     }, { site: SITE, user: USER, lang, mode });
+    if (live) context.on("response", async response => {
+        const url = new URL(response.url());
+        if (url.origin !== CANVAS || !url.pathname.startsWith("/assets/") || response.status() !== 200
+            || !response.headers()["cache-control"]?.includes("immutable") || assets.has(url.href)) return;
+        const body = await response.body().catch(() => null);
+        if (!body) return;
+        const local = join(canvasDist, url.pathname);
+        if (!existsSync(local) || !body.equals(readFileSync(local))) {
+            leaks.push("unexpected-deployment-version");
+            return;
+        }
+        assets.set(url.href, { body, contentType: response.headers()["content-type"] });
+    });
     context.on("page", page => {
         page.on("console", msg => {
             inspect(msg.text(), "console");
@@ -126,8 +141,11 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
             if (pathname === "/blocked-redirect") leaks.push("followed-redirect");
             return route.abort();
         }
-        if (origin === CANVAS && process.env.CANVAS_LIVE === "1") {
+        if (origin === CANVAS && live) {
             if (leaks.length || req.method() !== "GET" || headers.authorization) return route.abort();
+            // Playwright routing disables the browser cache. Reuse only immutable
+            // files already downloaded over HTTPS and identical to this build.
+            if (assets.has(url.href)) return route.fulfill(assets.get(url.href));
             return route.continue();
         }
         if (origin === SITE && !mainDist) return route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Mock opener</title>" });
@@ -459,6 +477,8 @@ async function messageCheck() {
     }, { n, canvas: CANVAS, key: keys[0], patch, duplicate });
     const child = await openChallenge(1);
     const challenge = await opener.evaluate(() => window.challenges[0]);
+    assert(!await child.evaluate(() => performance.getEntriesByType("resource").some(r => /\/(layout|project|mermaid)-/.test(r.name))));
+    pass("Import page opens before editor, project and diagram scripts");
     const ttl = await child.evaluate(exp => exp - Date.now(), challenge.expiresAt);
     assert(ttl > 115000 && ttl <= 120000);
     assert.equal(challenge.version, 1);
@@ -589,7 +609,7 @@ try {
     await messageCheck();
     await canvasCheck();
     assert.deepEqual(leaks, []);
-    if (report) writeFileSync(join(report, "browser-check.json"), JSON.stringify({ checks, leaks, simulated: true, liveCanvas: process.env.CANVAS_LIVE === "1", dashboardFixture: Boolean(mainDist) }, null, 2));
+    if (report) writeFileSync(join(report, "browser-check.json"), JSON.stringify({ checks, leaks, simulated: true, liveCanvas: live, verifiedAssets: assets.size, dashboardFixture: Boolean(mainDist) }, null, 2));
 } catch (error) {
     let message = error.message;
     for (const secret of keys) message = message.replaceAll(secret, "[redacted]");

@@ -7,10 +7,12 @@
         <link rel="icon" href="/logo.svg" />
         <title>无限画布</title>
         <meta name="referrer" content="no-referrer" />
-        <script src="/web-init.js"></script>
+        <script defer src="/web-init.js"></script>
     </head>
     <body class="bg-background text-foreground antialiased">
-        <div id="root"></div>
+        <div id="root">
+            <div role="status" style="display:grid;min-height:90vh;place-items:center;font:14px system-ui">正在打开无限画布…</div>
+        </div>
         <script type="module" src="/src/main.tsx"></script>
     </body>
 </html>

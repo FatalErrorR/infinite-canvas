@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, KeyRound, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
@@ -18,6 +18,7 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
     const secure = location.origin === CANVAS_ORIGIN && window.isSecureContext;
     const [state, setState] = useState(connect && secure && window.opener ? "waiting" : "");
     const [error, setError] = useState("");
+    const [opening, setOpening] = useState("");
     const [confirm, setConfirm] = useState("");
     const input = useRef<HTMLInputElement>(null);
     const handoff = useRef<(() => void) | undefined>(undefined);
@@ -28,8 +29,10 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
         setState("");
         useConfigStore.setState({ isConfigOpen: false, configModel: null, shouldPromptContinue: false });
         stageCreateDraft({ type: "image", files: [] });
+        const message = "已导入 " + count + " 个生图模型，当前使用 " + model;
+        if (connect) setOpening(message);
         void navigate("/create", { replace: connect });
-        toast.success("已导入 " + count + " 个生图模型，当前使用 " + model, workbenchMessageOptions.success);
+        toast.success(message, workbenchMessageOptions.success);
     };
 
     useEffect(() => {
@@ -71,6 +74,10 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
         }
     }
 
+    if (opening) return <div role="status" className="space-y-3">
+        <p className="break-words font-medium">{opening}</p>
+        <p className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />正在打开图片创作…</p>
+    </div>;
     const busy = Boolean(state);
     return <section className="mx-auto w-full max-w-2xl space-y-6" aria-label="YurenAPI 生图渠道">
         <header className="space-y-2">
@@ -133,9 +140,15 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
 }
 
 export function YurenConnectPage() {
-    return <main className="h-full overflow-y-auto bg-background px-4 py-8 text-foreground sm:py-20">
-        <div className="mx-auto max-w-xl rounded-2xl border bg-card p-5 shadow-sm sm:p-8">
-            <YurenChannels connect />
+    return <main className="h-dvh overflow-y-auto bg-background px-4 py-8 text-foreground sm:py-20">
+        <div className="mx-auto max-w-xl">
+            <Link to="/" className="mb-6 inline-flex items-center gap-2 text-base font-semibold">
+                <span className="size-5 bg-current" style={{ mask: "url(/logo.svg) center / contain no-repeat" }} />无限画布
+            </Link>
+            <div className="rounded-2xl border bg-card p-5 shadow-sm sm:p-8">
+                <YurenChannels connect />
+            </div>
+            <Link to="/create" className="mt-5 inline-block text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground">返回图片创作</Link>
         </div>
     </main>;
 }
