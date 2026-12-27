@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test, type TestContext } from "node:test";
+import { generateYurenImages, imageCatalog, ImportError, listYurenImages } from "@infinite-canvas/model-runtime/yuren-images";
+import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+
+const key = randomUUID();
+const ref = new Blob(["test"], { type: "image/png" });
+const dataUrl = async () => "data:image/png;base64,dGVzdA==";
+const input = { model: "gpt-image-2", images: [] as Blob[], prompt: "测试", options: { count: 1, size: "1024x1024" } };
+const grok = { ...input, model: "grok-imagine-image-2.0" };
+function stub(t: TestContext, callback: (url: string, init: RequestInit) => Response) {
+    return t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+        assert.equal(init.redirect, "error");
+        assert.equal(init.credentials, "omit");
+        assert.equal(init.cache, "no-store");
+        assert.equal(init.referrerPolicy, "no-referrer");
+        assert(new Headers(init.headers).get("Authorization") === "Bearer " + key);
+        return callback(url, init);
+    });
+}
+
+test("YurenAPI 只接入可验证的图片输出模型，不收录视频、仅识图、冲突来源或不明别名", () => {
+    const data = [
+        null, {}, { id: "unknown-image" }, { id: "grok-imagine-video" },
+        { id: "gpt-image-unknown" }, { id: "gpt-image-vision", image_generation: true },
+        { id: "gpt-image-1.5", capabilities: { output_modalities: ["text"], input_modalities: ["image"] } },
+        { id: "gpt-image-1", owned_by: "xai" }, { id: "gpt-image-1-mini", image_generation: false },
+        { id: "gpt-image-2", owned_by: "openai" }, { id: "GPT-IMAGE-2" },
+        { id: "gpt-image-verified", owned_by: "custom", capabilities: { output_modalities: ["image"] } },
+        { id: "grok-imagine-image", owned_by: "xai" }, { id: "grok-imagine-edit" },
+    ];
+    assert.deepEqual(imageCatalog(data, "openai").map(m => [m.name, m.scriptId]), [
+        ["gpt-image-2", "openai-image"], ["gpt-image-verified", "openai-image"],
+    ]);
+    assert.deepEqual(imageCatalog(data, "grok").map(m => [m.name, m.scriptId]), [
+        ["grok-imagine-image", "grok-image"], ["grok-imagine-edit", "grok-image"],
+    ]);
+    assert.equal(imageCatalog(data).length, 4);
+});
+
+test("YurenAPI 模型查询固定源、禁用重定向，不允许非法密钥触发网络访问", async t => {
+    const mock = stub(t, (url, init) => {
+        assert.equal(url, "https://yurenapi.cn/v1/models");
+        assert.equal(init.method, "GET");
+        assert.equal(init.body, undefined);
+        return Response.json({ data: [{ id: input.model }, { id: "gpt-image-" + key, image_generation: true }] });
+    });
+    for (const invalid of ["", "a b", "a\nb", "中文"]) await assert.rejects(listYurenImages(invalid), { code: "invalid" });
+    assert.deepEqual((await listYurenImages(key)).map(m => m.name), [input.model]);
+    assert.equal(mock.mock.callCount(), 1);
+});
+
+test("YurenAPI 不回显模型接口错误正文、异常响应或错误中的凭据", async t => {
+    for (const [status, code] of [[401, "unauthorized"], [403, "forbidden"], [429, "limited"], [500, "service"]] as const) {
+        const mock = stub(t, () => Response.json({ error: { message: key } }, { status }));
+        await assert.rejects(listYurenImages(key), e => e instanceof ImportError && e.code === code && !e.message.includes(key));
+        assert.equal(mock.mock.callCount(), 1);
+        mock.mock.restore();
+    }
+    for (const body of ["<html>", "null", "{}", '{"data":{}}', '{"data":[],"error":"failed"}']) {
+        const mock = stub(t, () => new Response(body));
+        await assert.rejects(listYurenImages(key), { code: "service" });
+        mock.mock.restore();
+    }
+});
+
+test("YurenAPI OpenAI 多图编辑使用 multipart 表单，引用图不携带外站地址", async t => {
+    stub(t, (url, init) => {
+        assert.equal(url, "https://yurenapi.cn/v1/images/edits");
+        assert.equal(init.method, "POST");
+        assert(init.body instanceof FormData);
+        assert.equal(init.body.get("model"), input.model);
+        assert.equal(init.body.getAll("image[]").length, 2);
+        assert.equal(init.body.get("n"), "1");
+        assert(!new Headers(init.headers).has("content-type"));
+        return Response.json({ data: [{ b64_json: "dGVzdA==" }] });
+    });
+    assert.deepEqual(await generateYurenImages("openai", key, { ...input, images: [ref, ref] }, dataUrl), [await dataUrl()]);
+});
+
+test("YurenAPI Grok 2.0 画质检查、多图 JSON 引用与响应内容", async t => {
+    const mock = stub(t, (url, init) => {
+        assert.equal(url, "https://yurenapi.cn/v1/images/edits");
+        const body = JSON.parse(String(init.body));
+        assert.equal(body.model, grok.model);
+        assert.equal(body.response_format, "b64_json");
+        assert.equal(body.quality, "medium");
+        assert.equal(body.image, undefined);
+        assert.equal(body.images.length, 2);
+        assert.equal(body.images[0].type, "image_url");
+        assert.ok(body.images[0].url.startsWith("data:image/png;base64,"));
+        return Response.json({ data: [{ b64_json: "/9j/AA==" }] });
+    });
+    const build = (quality: string) => generateYurenImages("grok", key, { ...grok, options: { count: 1, quality }, images: [ref, ref] }, dataUrl);
+    await assert.rejects(build("low"), { code: "MODEL_FAILED" });
+    assert.deepEqual(await build("medium"), ["data:image/jpeg;base64,/9j/AA=="]);
+    assert.equal(mock.mock.callCount(), 1);
+});
+
+test("YurenAPI 生图失败不重试，禁用上游错误回显及带密钥的结果", async t => {
+    for (const [status, code] of [[200, "MODEL_RESULT_MISSING"], [401, "MODEL_INVALID_KEY"], [403, "MODEL_AUTH"], [429, "MODEL_LIMITED"], [502, "MODEL_FAILED"]] as const) {
+        const mock = stub(t, (url, init) => {
+            assert.equal(url, "https://yurenapi.cn/v1/images/generations");
+            assert.equal(JSON.parse(String(init.body)).model, input.model);
+            return Response.json({ data: [{ url: "https://example.org/" + key }, { b64_json: key }], message: key }, { status });
+        });
+        await assert.rejects(generateYurenImages("openai", key, input, dataUrl), e => e instanceof ModelExecutionError && e.code === code && !e.message.includes(key));
+        assert.equal(mock.mock.callCount(), 1);
+        mock.mock.restore();
+    }
+});
