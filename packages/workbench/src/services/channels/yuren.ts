@@ -5,8 +5,17 @@ import { encodeGroupModel, modelOptionName, useConfigStore, withChannels, type A
 import { CANVAS_ORIGIN, credential, secretSlot } from "./browser";
 import { channels } from "./runtime";
 
-// Each kind of model usually has its own key. Say which one it is when it is pasted by hand.
-const keyLabels: Record<string, string> = { openai: "GPT ", grok: "Grok ", gemini: "Banana " };
+// Each kind of model usually has its own key, so a key is named after what it draws with.
+const kinds: Record<string, string> = { "openai-image": "GPT", "grok-image": "Grok", "gemini-image": "Banana" };
+export const keyKind = (models: ChannelModel[]) => [...new Set(models.map((item) => kinds[item.scriptId ?? ""] ?? "生图"))].join(" / ");
+
+function defaultName(models: ChannelModel[], others: ModelChannel[]) {
+    const kind = keyKind(models);
+    const taken = others.map((item) => item.groups[0].name);
+    let name = kind;
+    for (let index = 2; taken.includes(name); index++) name = kind + " " + index;
+    return name;
+}
 
 export type ImportDetails = { platform?: ImagePlatform; groupName?: string; expiresAt?: number; background?: boolean };
 
@@ -79,8 +88,9 @@ export async function importYurenKey(value: string, details: ImportDetails = {},
         if (refreshId && current?.id !== refreshId) throw new ImportError("expired");
         const groupId = current?.groups[0].id ?? nanoid();
         const groupName = details.groupName?.trim();
-        const name = groupName && !groupName.includes(key) ? groupName
-            : current?.groups[0].name || (keyLabels[platformOf(models) ?? ""] ?? "") + "生图 " + groupId.slice(0, 5);
+        // Earlier versions made up names ending in a random code. Replace those, keep any other.
+        const named = current && !current.groups[0].name.endsWith("生图 " + groupId.slice(0, 5)) && current.groups[0].name;
+        const name = named || (groupName && !groupName.includes(key) ? groupName : defaultName(models, saved.filter((item) => item !== current)));
         const channel: ModelChannel = {
             id: current?.id ?? "yuren-" + nanoid(),
             name: "YurenAPI",
@@ -114,6 +124,20 @@ export async function refreshImageModels() {
         const key = credential(group.id);
         if (key) await importYurenKey(key, { platform: platformOf(group.models), background: true }, undefined, id);
     } catch { /* Updating by hand reports the reason. */ }
+}
+
+// An empty name goes back to the default one.
+export function renameYurenKey(id: string, value: string) {
+    return changeChannels(async (saved) => {
+        const channel = saved.find((item) => item.id === id);
+        if (!channel) throw new ImportError("expired");
+        const group = channel.groups[0];
+        const key = credential(group.id);
+        const text = value.trim();
+        const name = text && !(key && text.includes(key)) ? text : defaultName(group.models, saved.filter((item) => item !== channel));
+        const metadata = await channels.save(saved.map((item) => item === channel ? { ...channel, groups: [{ ...group, name }] } : item));
+        useConfigStore.setState(({ config }) => ({ config: withChannels(config, metadata) }));
+    });
 }
 
 export function removeYurenKey(id: string) {

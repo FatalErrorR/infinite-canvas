@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, KeyRound, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowRight, KeyRound, LoaderCircle, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { ImportError, importErrors, YUREN_ORIGIN } from "@infinite-canvas/model-runtime/yuren-images";
 import { CANVAS_ORIGIN } from "@workbench/services/channels/browser";
 import { receiveYurenKey } from "@workbench/services/channels/handoff";
-import { importYurenKey, refreshYurenKey, removeYurenKey } from "@workbench/services/channels/yuren";
+import { importYurenKey, keyKind, refreshYurenKey, removeYurenKey, renameYurenKey } from "@workbench/services/channels/yuren";
 import { stageCreateDraft } from "@workbench/services/create/draft";
 import { useConfigStore } from "@workbench/stores/use-config-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -20,6 +20,7 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
     const [error, setError] = useState("");
     const [opening, setOpening] = useState("");
     const [confirm, setConfirm] = useState("");
+    const [editing, setEditing] = useState("");
     const input = useRef<HTMLInputElement>(null);
     const handoff = useRef<(() => void) | undefined>(undefined);
     const page = useRef<AbortController | null>(null);
@@ -54,7 +55,7 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    async function run(id: string, action: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof importYurenKey>> | void>) {
+    async function run(id: string, action: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof importYurenKey>> | void>, done = "") {
         if (state || !page.current) return;
         const active = signal ? AbortSignal.any([signal, page.current.signal]) : page.current.signal;
         setError("");
@@ -65,7 +66,8 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
             if (result) success(result);
             else {
                 setConfirm("");
-                toast.success("此设备上的密钥和渠道已移除，作品已保留。", workbenchMessageOptions.success);
+                setEditing("");
+                toast.success(done, workbenchMessageOptions.success);
             }
         } catch (reason) {
             if (!active.aborted) setError(reason instanceof ImportError ? reason.message : importErrors.storage);
@@ -117,21 +119,30 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
                 {channels.map((channel) => {
                     const group = channel.groups[0];
                     return <li key={channel.id} className="flex flex-wrap items-center gap-3 py-3">
-                        <div className="min-w-0 flex-1 basis-40">
+                        {editing === channel.id ? <form className="flex min-w-0 flex-1 basis-full items-center gap-2" onSubmit={(event) => {
+                            event.preventDefault();
+                            const name = String(new FormData(event.currentTarget).get("name"));
+                            void run(channel.id, () => renameYurenKey(channel.id, name), "名称已保存。");
+                        }}>
+                            <Input name="name" autoFocus autoComplete="off" defaultValue={group.name} maxLength={30} aria-label="渠道名称" placeholder={keyKind(group.models)} className="h-8 min-w-0 flex-1" />
+                            <Button type="submit" size="sm" disabled={busy}>保存</Button>
+                            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing("")}>取消</Button>
+                        </form> : <div className="min-w-0 flex-1 basis-40">
                             <p className="break-words text-sm font-medium [overflow-wrap:anywhere]">{group.name}</p>
-                            <p className="mt-1 text-xs text-muted-foreground">{group.hasApiKey ? group.models.length + " 个生图模型" : "缺少密钥，请移除此渠道并重新导入"}</p>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
+                            <p className="mt-1 text-xs text-muted-foreground">{group.hasApiKey ? keyKind(group.models) + " · " + group.models.length + " 个生图模型" : "缺少密钥，请移除此渠道并重新导入"}</p>
+                        </div>}
+                        {editing !== channel.id && <div className="flex flex-wrap gap-1">
                             {confirm === channel.id ? <>
                                 <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm("")}>取消</Button>
-                                <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run(channel.id, () => removeYurenKey(channel.id))}>确认移除</Button>
+                                <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run(channel.id, () => removeYurenKey(channel.id), "此设备上的密钥和渠道已移除，作品已保留。")}>确认移除</Button>
                             </> : <>
+                                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(channel.id)}><Pencil className="size-4" />重命名</Button>
                                 <Button type="button" size="sm" variant="ghost" disabled={busy || !group.hasApiKey} onClick={() => void run(channel.id, (active) => refreshYurenKey(channel, active))}>
                                     <RefreshCw className={state === channel.id ? "size-4 animate-spin" : "size-4"} />更新模型
                                 </Button>
                                 <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(channel.id)}><Trash2 className="size-4" />移除密钥</Button>
                             </>}
-                        </div>
+                        </div>}
                     </li>;
                 })}
             </ul>

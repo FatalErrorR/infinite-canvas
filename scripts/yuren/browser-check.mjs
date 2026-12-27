@@ -639,6 +639,87 @@ async function keysCheck() {
     pass("GPT, Grok and Banana keys side by side: every model uses its own key and endpoint, and a revoked key leaves the others working");
     await context.close();
 }
+async function namesCheck() {
+    const { context, stats } = await setup();
+    stats.modelsByKey = [known, grok, known].map((ids, index) => ids.map(id => ({ id, owned_by: index === 1 ? "xai" : "openai" })));
+    const page = await context.newPage();
+    const names = () => page.locator("li p:first-child").allInnerTexts();
+    const picker = page.locator('button[title*="YurenAPI /"]').first();
+    // What the model list shows below each model, once per key.
+    const sources = async () => {
+        await page.goto(CANVAS + "/create");
+        await page.waitForTimeout(600);
+        await picker.click();
+        const rows = await page.getByRole("option").allInnerTexts();
+        await page.keyboard.press("Escape");
+        return [...new Set(rows.map(text => text.split("\n")[1]))];
+    };
+    const rename = async (index, name) => {
+        await connect(page);
+        await button(page, "重命名").nth(index).click();
+        await page.getByLabel("渠道名称").fill(name);
+        await button(page, "保存").click();
+        await expect(page.getByLabel("渠道名称")).toHaveCount(0);
+        return names();
+    };
+    for (const key of keys) {
+        await connect(page);
+        await submitKey(page, key);
+        await imported(page);
+    }
+    await connect(page);
+    assert.deepEqual(await names(), ["GPT", "Grok", "GPT 2"]);
+    await expect(page.locator("li p:nth-child(2)").first()).toHaveText("GPT · " + known.length + " 个生图模型");
+    // Names with a random code from earlier versions are replaced on the next visit.
+    await page.evaluate(async () => {
+        for (const { name } of await indexedDB.databases()) {
+            const db = await new Promise(resolve => { const open = indexedDB.open(name); open.onsuccess = () => resolve(open.result); });
+            if (db.objectStoreNames.contains("channels")) await new Promise(resolve => {
+                const rows = db.transaction("channels", "readwrite").objectStore("channels");
+                rows.get("channels").onsuccess = event => {
+                    event.target.result.forEach(({ groups: [group] }, index) => { group.name = ["", "Grok ", "GPT "][index] + "生图 " + group.id.slice(0, 5); });
+                    rows.put(event.target.result, "channels").onsuccess = resolve;
+                };
+            });
+            db.close();
+        }
+    });
+    await connect(page);
+    assert((await names()).every(name => /生图 \S{5}$/.test(name)));
+    assert.deepEqual(await sources(), ["YurenAPI-GPT", "YurenAPI-Grok", "YurenAPI-GPT 2"]);
+    // A chosen name survives visits, updates and importing the same key again.
+    assert.deepEqual(await rename(0, "  公司 GPT  "), ["公司 GPT", "Grok", "GPT 2"]);
+    if (report) await snap(page, "key-names");
+    assert.deepEqual(await sources(), ["YurenAPI-公司 GPT", "YurenAPI-Grok", "YurenAPI-GPT 2"]);
+    await connect(page);
+    await button(page, "更新模型").first().click();
+    await imported(page);
+    await connect(page);
+    await submitKey(page, keys[0]);
+    await imported(page);
+    await connect(page);
+    assert.deepEqual(await names(), ["公司 GPT", "Grok", "GPT 2"]);
+    // Cancelling changes nothing, clearing restores the default, and a pasted key is never kept as a name.
+    await button(page, "重命名").first().click();
+    await page.getByLabel("渠道名称").fill("不保存");
+    await button(page, "取消").click();
+    assert.deepEqual(await names(), ["公司 GPT", "Grok", "GPT 2"]);
+    assert.deepEqual(await rename(0, ""), ["GPT", "Grok", "GPT 2"]);
+    await connect(page);
+    await button(page, "重命名").nth(1).click();
+    await page.getByLabel("渠道名称").evaluate(field => { field.maxLength = 100; });
+    await page.getByLabel("渠道名称").fill(keys[1]);
+    await button(page, "保存").click();
+    await expect(page.getByLabel("渠道名称")).toHaveCount(0);
+    assert.deepEqual(await names(), ["GPT", "Grok", "GPT 2"]);
+    const saved = await stored(page);
+    assert(saved.privateOk && saved.valid);
+    assert.equal(saved.count, 3);
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("Keys are named GPT, Grok or Banana, old random names are replaced, and a chosen name is kept until it is cleared");
+    await context.close();
+}
 async function failureCheck() {
     const { context, stats } = await setup();
     const page = await context.newPage();
@@ -888,6 +969,7 @@ try {
     await modelTableCheck();
     await rememberCheck();
     await keysCheck();
+    await namesCheck();
     await failureCheck();
     await messageCheck();
     await canvasCheck();
