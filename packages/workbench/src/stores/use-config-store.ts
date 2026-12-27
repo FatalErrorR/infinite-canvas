@@ -24,6 +24,8 @@ export type AiConfig = {
     channels: ModelChannel[];
     model: string;
     imageModel: string;
+    /** 用户手动选过的生图模型；上游暂时不提供时改用默认模型，恢复后自动换回。 */
+    pickedImageModel: string;
     videoModel: string;
     textModel: string;
     audioModel: string;
@@ -66,6 +68,7 @@ export const defaultConfig: AiConfig = {
     channels: [{ id: "default", name: "默认渠道", baseUrl: "", groups: [] }],
     model: "",
     imageModel: "",
+    pickedImageModel: "",
     videoModel: "",
     textModel: "",
     audioModel: "",
@@ -178,7 +181,7 @@ export const useConfigStore = create<ConfigStore>()(persist(
         configModel: null,
         autoFetchGroupId: null,
         shouldPromptContinue: false,
-        updateConfig: (key, value) => set((state) => ({ config: { ...state.config, [key]: value } })),
+        updateConfig: (key, value) => set(({ config }) => ({ config: { ...config, ...(key === "imageModel" && { pickedImageModel: value as string }), [key]: value } })),
         isAiConfigReady: (config, model) => !getModelConfigIssue(config, model),
         openConfigDialog: (shouldPromptContinue = false, tab = "builtin:channels", configModel: string | null = null) => set({ isConfigOpen: true, shouldPromptContinue, configSelection: { tab }, configModel }),
         setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen, configModel: null }),

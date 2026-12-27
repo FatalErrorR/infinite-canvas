@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
-import { generateYurenImages, imageCatalog, ImportError, listYurenImages } from "@infinite-canvas/model-runtime/yuren-images";
+import { generateYurenImages, imageCatalog, ImportError, listYurenImages, parseImageScores, sortImages } from "@infinite-canvas/model-runtime/yuren-images";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
 const key = randomUUID();
@@ -37,6 +38,47 @@ test("YurenAPI 只接入可验证的图片输出模型，不收录视频、仅�
         ["grok-imagine-image", "grok-image"], ["grok-imagine-edit", "grok-image"],
     ]);
     assert.equal(imageCatalog(data).length, 4);
+});
+
+const sorted = (ids: string[], rows: unknown) => sortImages(imageCatalog(ids.map((id) => ({ id, image_generation: true }))), parseImageScores(rows)).map((m) => m.name);
+const table = Object.entries({ "gpt-image-2.5-sunburst": 1428, "gpt-image-2.6-flare": 1376, "gpt-image-2.6-sunburst": 1415, "gpt-image-2": 1380, "grok-imagine-image": 1169, "grok-imagine-image-2.0": 1318 })
+    .map(([id, quality]) => ({ id, quality }));
+
+test("生图模型先分系列，再按版本号，同版本按分数排列", () => {
+    assert.deepEqual(sorted(["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "grok-imagine-image", "grok-imagine-image-2.0"], table),
+        ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2", "grok-imagine-image-2.0", "grok-imagine-image"]);
+});
+
+test("没有分数的模型也按版本号排列，新模型在同版本最上面，旧模型和别名不会升到前面", () => {
+    assert.deepEqual(sorted(["gpt-image-1", "gpt-image-1.5", "gpt-image-2.10-flare", "gpt-image-2.6-nova", "gpt-image-2.6-sunburst", "gpt-image-2.7-flare"], table),
+        ["gpt-image-2.10-flare", "gpt-image-2.7-flare", "gpt-image-2.6-nova", "gpt-image-2.6-sunburst", "gpt-image-1.5", "gpt-image-1"]);
+    assert.deepEqual(sorted(["grok-imagine", "grok-imagine-edit", "grok-imagine-image", "grok-imagine-image-3.0"], table),
+        ["grok-imagine-image-3.0", "grok-imagine-image", "grok-imagine", "grok-imagine-edit"]);
+});
+
+test("模型表缺失或格式不对时，生图模型只按版本号排列", () => {
+    for (const rows of [[], null, {}, "[]", [...table, null], [...table, { id: "gpt-image-1" }], [...table, { id: "gpt-image-1", quality: "1400" }]]) {
+        assert.equal(parseImageScores(rows).size, 0);
+        assert.deepEqual(sorted(["gpt-image-1", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"], rows), ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-1"]);
+    }
+});
+
+test("带版本号或已写入模型表的新模型直接收录，不明别名和明确非出图的仍排除", () => {
+    const names = (data: object[], ...known: string[]) => imageCatalog(data, undefined, new Map(known.map((id) => [id, 1]))).map((m) => m.name);
+    const pro = { id: "grok-imagine-image-pro", owned_by: "xai" };
+    assert.deepEqual(names([{ id: "gpt-image-2.7-flare", owned_by: "custom" }, { id: "grok-imagine-image-3.0", owned_by: "xai" }]), ["gpt-image-2.7-flare", "grok-imagine-image-3.0"]);
+    assert.deepEqual(names([{ id: "gpt-image-new" }, pro, { id: "gpt-image-3-video" }, { id: "gpt-image-3", image_generation: false }, { id: "nova-image-3" }]), []);
+    assert.deepEqual(names([pro], pro.id), [pro.id]);
+});
+
+test("随站点发布的生图模型表可用、没有重复，每行都有分数和来源", () => {
+    const rows: { id: string; source: string }[] = JSON.parse(readFileSync(new URL("../public/models/image-models.json", import.meta.url), "utf8"));
+    assert(rows.length > 0);
+    assert.equal(parseImageScores(rows).size, rows.length);
+    for (const { id, source } of rows) {
+        assert.equal(id, id.toLowerCase());
+        assert(source.startsWith("https://"), id);
+    }
 });
 
 test("YurenAPI 模型查询固定源、禁用重定向，不允许非法密钥触发网络访问", async t => {

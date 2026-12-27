@@ -33,4 +33,6 @@ export async function startBrowser() {
         index: blocked, configure: blocked, install: blocked, inspectPackage: blocked,
         installPackage: blocked, remove: blocked, enable: blocked, source: blocked, asset: blocked,
     });
+    // The import page requests its own list. Never delay the first render.
+    if (location.pathname !== "/connect") void import("../services/channels/yuren").then(({ refreshImageModels }) => refreshImageModels());
 }

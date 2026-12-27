@@ -23,21 +23,37 @@ export class ImportError extends Error {
     }
 }
 
-// Align with the gateway's OpenAI and xAI catalogs. The Images endpoints
-// validate the request ID even before applying account-level model mappings.
-const knownOpenAI = new Set([
-    "gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5", "gpt-image-2",
-    "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst",
-]);
-const knownGrok = new Set([
-    "grok-imagine", "grok-imagine-edit", "grok-imagine-image", "grok-imagine-image-2.0", "grok-imagine-image-quality",
-]);
+// The gateway's Images endpoints accept gpt-image-* and grok-imagine-image*, so a
+// numbered release is usable as soon as it is listed. Grok also has unnumbered IDs.
+const knownGrok = new Set(["grok-imagine", "grok-imagine-edit", "grok-imagine-image", "grok-imagine-image-quality"]);
 
 function record(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-export function imageCatalog(data: unknown, platform?: ImagePlatform): ChannelModel[] {
+// public/models/image-models.json has one row per model with its score.
+export function parseImageScores(data: unknown): Map<string, number> {
+    const valid = Array.isArray(data) && data.every((row) => record(row) && typeof row.id === "string" && typeof row.quality === "number");
+    return new Map(valid ? data.map((row) => [row.id, row.quality]) : []);
+}
+
+// GPT before Grok, then the higher version, then the higher score. A numbered model without
+// a score is new and goes first within its version; the edit-only model is always last.
+export function sortImages(models: ChannelModel[], scores: Map<string, number>): ChannelModel[] {
+    return models.map((model) => {
+        const id = model.name.toLowerCase();
+        const version = /image-(\d+(?:\.\d+)*)/.exec(id)?.[1];
+        return {
+            model,
+            family: id.split("-")[0],
+            version: version ?? (id === "grok-imagine-edit" ? "" : "0"),
+            score: scores.get(id) ?? (version ? Number.MAX_SAFE_INTEGER : 0),
+        };
+    }).sort((a, b) => a.family.localeCompare(b.family) || b.version.localeCompare(a.version, "en", { numeric: true }) || b.score - a.score)
+        .map(({ model }) => model);
+}
+
+export function imageCatalog(data: unknown, platform?: ImagePlatform, scores = new Map<string, number>()): ChannelModel[] {
     if (!Array.isArray(data)) throw new ImportError("service");
     const models = new Map<string, ChannelModel>();
     for (const row of data) {
@@ -54,7 +70,7 @@ export function imageCatalog(data: unknown, platform?: ImagePlatform): ChannelMo
         const outputs = caps.output_modalities;
         const imageOutput = Array.isArray(outputs) && outputs.includes("image") && !outputs.includes("video");
         if ((outputs !== undefined && !imageOutput) || caps.image_generation === false) continue;
-        if (!knownOpenAI.has(id) && !knownGrok.has(id) && !imageOutput && caps.image_generation !== true) continue;
+        if (!/image-\d/.test(id) && !knownGrok.has(id) && !scores.has(id) && !imageOutput && caps.image_generation !== true) continue;
         if (!models.has(id)) models.set(id, { name, capability: "image", scriptId: provider + "-image" });
     }
     return [...models.values()];
@@ -81,7 +97,7 @@ function request(path: "models" | "images/edits" | "images/generations", key: st
     });
 }
 
-export async function listYurenImages(key: string, platform?: ImagePlatform, signal?: AbortSignal) {
+export async function listYurenImages(key: string, platform?: ImagePlatform, signal?: AbortSignal, scores?: Map<string, number>) {
     if (!validKey(key)) throw new ImportError("invalid");
     const timeout = AbortSignal.timeout(20_000);
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -93,7 +109,7 @@ export async function listYurenImages(key: string, platform?: ImagePlatform, sig
         if (!response.ok) throw new ImportError("service");
         const body: unknown = await response.json();
         if (!record(body) || body.error || (body.code !== undefined && body.code !== 0)) throw new ImportError("service");
-        const models = imageCatalog(body.data, platform).filter(({ name }) => !name.includes(key));
+        const models = imageCatalog(body.data, platform, scores).filter(({ name }) => !name.includes(key));
         if (!models.length) throw new ImportError("empty");
         return models;
     } catch (error) {

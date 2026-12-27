@@ -24,14 +24,21 @@ const groups = [
     { id: 4, platform: "openai", name: "Expired", status: "inactive", allow_image_generation: true },
     { id: 5, platform: "anthropic", name: "Image", status: "active", allow_image_generation: true },
 ];
-const known = ["gpt-image-2", "gpt-image-1", "gpt-image-1.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"];
-const grok = ["grok-imagine-image", "grok-imagine-image-2.0", "grok-imagine-image-quality", "grok-imagine", "grok-imagine-edit"];
+// Fixed scores keep the expected order independent of the published table. The gateway
+// also lists older models and aliases that have no score.
+const table = Object.entries({
+    "gpt-image-2.5-sunburst": 1428, "gpt-image-2.6-sunburst": 1415, "gpt-image-2.5-flare": 1399, "gpt-image-2": 1380,
+    "gpt-image-2.6-flare": 1376, "grok-imagine-image-2.0": 1318, "grok-imagine-image": 1169,
+}).map(([id, quality]) => ({ id, quality }));
+const known = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2", "gpt-image-1.5", "gpt-image-1"];
+const grok = ["grok-imagine-image-2.0", "grok-imagine-image", "grok-imagine", "grok-imagine-image-quality", "grok-imagine-edit"];
 const noise = [
     { id: "gpt-5", capabilities: { input_modalities: ["image"], output_modalities: ["text"] } },
     { id: "unknown-image" }, { id: "gpt-image-foo" }, { id: "gpt-image-vision", capabilities: { image_generation: true } },
     { id: "image-to-video" }, { id: "grok-imagine-video-1.5" }, { id: "gpt-image-1-mini", capabilities: { output_modalities: ["text"] } },
 ];
-const models = [...known, known[0], ...grok].map(id => ({ id, owned_by: id.startsWith("grok") ? "xai" : "openai" })).concat(noise);
+// The gateway answers alphabetically.
+const models = [...known, known[0], ...grok].sort().map(id => ({ id, owned_by: id.startsWith("grok") ? "xai" : "openai" })).concat(noise);
 const checks = [];
 function pass(label) {
     checks.push(label);
@@ -54,7 +61,7 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
         serviceWorkers: "block",
     });
     context.setDefaultTimeout(live ? 120000 : 10000);
-    const stats = { status: 200, modelData: models, models: 0, paid: [], creates: 0, groupId: 0, mode, errors: [] };
+    const stats = { status: 200, table, modelData: models, models: 0, paid: [], creates: 0, groupId: 0, mode, errors: [] };
     await context.addInitScript(({ site, user, lang, mode }) => {
         if (location.origin === site) {
             localStorage.setItem("sub2api_locale", lang);
@@ -140,6 +147,9 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
         if (![SITE, CANVAS].includes(origin)) {
             if (pathname === "/blocked-redirect") leaks.push("followed-redirect");
             return route.abort();
+        }
+        if (origin === CANVAS && pathname === "/models/image-models.json") {
+            return route.fulfill(typeof stats.table === "number" ? { status: stats.table, body: "" } : { json: stats.table });
         }
         if (origin === CANVAS && live) {
             if (leaks.length || req.method() !== "GET" || headers.authorization) return route.abort();
@@ -309,7 +319,7 @@ async function manualCheck() {
     const original = await stored(page);
     assert.equal(original.count, 1);
     assert.deepEqual(original.models, [[...known, ...grok]]);
-    assert.ok(original.chosen.endsWith("::gpt-image-2"));
+    assert.ok(original.chosen.endsWith("::" + known[0]));
     await page.close();
     const reopened = await context.newPage();
     await connect(reopened);
@@ -358,6 +368,123 @@ async function manualCheck() {
     assert.deepEqual(stats.errors, []);
     assert.deepEqual(leaks, []);
     pass("Same-key update, model refresh, two credentials, preserve other channel and remove from both stores");
+    await context.close();
+}
+async function modelTableCheck() {
+    const { context, stats } = await setup();
+    const page = await context.newPage();
+    // New releases arrive without capabilities, as GPT Image 2.6 did.
+    const list = (...names) => names.sort().map(id => ({ id, owned_by: id.startsWith("grok") ? "xai" : "custom" }));
+    const state = async () => {
+        const { chosen, models } = await stored(page);
+        return { chosen: chosen.split("::")[1], grok: models[0], gpt: models[1] };
+    };
+    let tableWorks = true;
+    const reopen = async (...names) => {
+        if (names.length) stats.modelData = list(...names);
+        const calls = stats.models;
+        await page.goto(CANVAS + "/create");
+        if (tableWorks) await expect.poll(() => stats.models).toBe(calls + 2);
+        await page.waitForTimeout(400);
+        if (!tableWorks) assert.equal(stats.models, calls);
+        return state();
+    };
+    const picker = page.locator('button[title*="YurenAPI /"]').first();
+    const pick = async name => {
+        await picker.click();
+        await page.getByRole("option").filter({ hasText: name }).click();
+        await expect(picker).toContainText(name);
+    };
+    for (const [key, names] of [[keys[1], grok], [keys[0], known]]) {
+        stats.modelData = list(...names);
+        await connect(page);
+        await submitKey(page, key);
+        await imported(page);
+    }
+    const all = [...known, ...grok];
+    assert.deepEqual(await state(), { chosen: known[0], grok, gpt: known });
+    // A list saved by the previous version: oldest first, gpt-image-2 by default, nothing pinned.
+    await page.evaluate(async () => {
+        const slot = "infinite-canvas-v1:ai_config_store";
+        const prefs = JSON.parse(localStorage.getItem(slot));
+        prefs.state.config.imageModel = prefs.state.config.imageModel.split("::")[0] + "::gpt-image-2";
+        delete prefs.state.config.pickedImageModel;
+        delete prefs.state.config.createOptions;
+        localStorage.setItem(slot, JSON.stringify(prefs));
+        for (const { name } of await indexedDB.databases()) {
+            const db = await new Promise(resolve => { const open = indexedDB.open(name); open.onsuccess = () => resolve(open.result); });
+            if (db.objectStoreNames.contains("channels")) await new Promise(resolve => {
+                const rows = db.transaction("channels", "readwrite").objectStore("channels");
+                rows.get("channels").onsuccess = event => {
+                    for (const channel of event.target.result) channel.groups[0].models.sort((a, b) => a.name < b.name ? -1 : 1);
+                    rows.put(event.target.result, "channels").onsuccess = resolve;
+                };
+            });
+            db.close();
+        }
+    });
+    assert.deepEqual((await state()).gpt, [...known].sort());
+    assert.deepEqual(await reopen(...all), { chosen: known[0], grok, gpt: known });
+    // New releases are listed first, but do not become the default before they have a score.
+    const news = ["gpt-image-2.7-flare", "grok-imagine-image-3.0"];
+    const withNews = { grok: [news[1], ...grok], gpt: [news[0], ...known] };
+    assert.deepEqual(await reopen(...news, ...all), { chosen: known[0], ...withNews });
+    // The list is grouped by key, in the same order as it was fetched.
+    await picker.click();
+    const rows = (await page.getByRole("option").allInnerTexts()).map(text => text.split("\n"));
+    assert.deepEqual(rows.map(([name]) => name), [...withNews.grok, ...withNews.gpt]);
+    assert.equal(new Set(rows.slice(0, withNews.grok.length).map(([, key]) => key)).size, 1);
+    assert.equal(new Set(rows.map(([, key]) => key)).size, 2);
+    await page.keyboard.press("Escape");
+    const scored = [...table, { id: news[0], quality: 1300 }];
+    stats.table = scored;
+    assert.deepEqual(await reopen(...news, ...all), { chosen: news[0], ...withNews });
+    // A picked model stays when another one is released and scored.
+    await pick("gpt-image-2.5-flare");
+    stats.table = [...scored, { id: "gpt-image-3", quality: 1500 }];
+    const picked = { chosen: "gpt-image-2.5-flare", grok: withNews.grok, gpt: ["gpt-image-3", ...withNews.gpt] };
+    assert.deepEqual(await reopen("gpt-image-3", ...news, ...all), picked);
+    // Whatever the gateway stops offering is gone, and the picked model returns with it.
+    assert.deepEqual(await reopen("gpt-image-2", "gpt-image-1", "grok-imagine"), { chosen: "gpt-image-2", grok: ["grok-imagine"], gpt: ["gpt-image-2", "gpt-image-1"] });
+    assert.deepEqual(await reopen("gpt-image-3", ...news, ...all), picked);
+    // An empty or failed answer says nothing about the models, so the saved list stays.
+    stats.modelData = [];
+    assert.deepEqual(await reopen(), picked);
+    for (const status of [503, 401, "offline"]) {
+        stats.status = status;
+        assert.deepEqual(await reopen(), picked);
+        await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+    }
+    stats.status = 200;
+    for (const broken of [404, [], [{ id: "gpt-image-2" }]]) {
+        stats.table = broken;
+        tableWorks = false;
+        assert.deepEqual(await reopen(...known.slice(0, 2)), picked);
+    }
+    tableWorks = true;
+    // New scores only reorder models of the same version, and never replace a picked model.
+    stats.table = table.map(row => row.id === "gpt-image-2.6-flare" ? { ...row, quality: 1450 } : row);
+    const swapped = [known[1], known[0], ...known.slice(2)];
+    assert.deepEqual(await reopen(...all), { chosen: "gpt-image-2.5-flare", grok, gpt: swapped });
+    await page.evaluate(() => {
+        const slot = "infinite-canvas-v1:ai_config_store";
+        const prefs = JSON.parse(localStorage.getItem(slot));
+        prefs.state.config.pickedImageModel = "";
+        localStorage.setItem(slot, JSON.stringify(prefs));
+    });
+    assert.deepEqual(await reopen(...all), { chosen: "gpt-image-2.6-flare", grok, gpt: swapped });
+    // Removing the key in use falls back to the default of the remaining one, not to an unscored model.
+    await reopen(...news, ...all);
+    await connect(page);
+    await button(page, "移除密钥").last().click();
+    await button(page, "确认移除").click();
+    await expect(button(page, "确认移除")).toHaveCount(0);
+    const left = await stored(page);
+    assert.deepEqual([left.chosen.split("::")[1], left.models], [grok[0], [withNews.grok]]);
+    assert.equal(stats.paid.length, 0);
+    assert.deepEqual(stats.errors.filter(text => !/404|503|401|Failed to load/.test(text)), []);
+    assert.deepEqual(leaks, []);
+    pass("Order by key, version and score, saved lists from the previous version, new releases, picked models, withdrawn models, gateway failures, a broken table and key removal");
     await context.close();
 }
 async function failureCheck() {
@@ -595,7 +722,8 @@ async function run(mobile) {
     await page.reload();
     await page.locator('[contenteditable="true"]').first().waitFor();
     assert.equal((await stored(page)).chosen, state.chosen);
-    assert.equal(stats.models, 1);
+    // Opening any page except the import page checks for new models once.
+    await expect.poll(() => stats.models).toBe(2);
     await testImageCalls(page, stats, mobile);
     assert.equal(leaks.length, 0);
     assert.deepEqual(stats.errors, []);
@@ -605,6 +733,7 @@ try {
     await run(false);
     await run(true);
     await manualCheck();
+    await modelTableCheck();
     await failureCheck();
     await messageCheck();
     await canvasCheck();

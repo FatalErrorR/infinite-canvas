@@ -6,7 +6,7 @@
 
 - 入口为 `/connect`。无 opener 时提供手动粘贴。禁止通过 URL 传递密钥。
 - 浏览器直接请求 `https://yurenapi.cn/v1/models`，20 秒超时。生成、编辑分别调用同一来源的 `/v1/images/generations`、`/v1/images/edits`。这三种请求不使用 Cookie、重定向或本地代理。导入不会启动付费请求。
-- 只收录网关已知的图片 ID，以及明确声明图片输出或生成能力、符合对应网关协议的 ID。隐藏用途不明的别名。平台标记只缩小模型范围，实际授权由 YurenAPI 决定。
+- 收录带版本号的 `gpt-image-*` 与 `grok-imagine-image-*`、模型表中的 ID，以及明确声明图片输出或生成能力、符合对应网关协议的 ID。隐藏用途不明的别名。平台标记只缩小模型范围，实际授权由 YurenAPI 决定。
 - 独立站禁用动态调用脚本、第三方工作台插件、配置导入及导出。提示词库仍可读取 GitHub 上的 JSON，不附带密钥。
 - 当前发布范围仅含 Canvas。主站后续在用户选中已授权、有效、允许生图的 OpenAI 或 Grok 分组且已成功建 Key 后，明确征得同意再打开新窗口。应保留复制和稍后处理选项，取消、超时和重试复用同一把密钥。
 
@@ -49,7 +49,9 @@ revision=$(git rev-parse HEAD)
 docker save "yuren/infinite-canvas:$revision" | gzip > "/tmp/canvas-$revision.tar.gz"
 ```
 
-将压缩包、`compose.yaml` 与所需站点文件传到目标机的独立暂存目录。校验 SHA-256 后用 `docker load -i` 导入。将 Compose 配置放在 `/opt/infinite-canvas` 并设置 `.env` 中唯一的变量 `CANVAS_REVISION` 为完整版本号。仅运行此目录的 `docker compose up -d --no-build --pull never --wait`。检查 `http://127.0.0.1:13000/healthz`、SPA 深层链接和容器资源限制。
+将压缩包、`compose.yaml`、`packages/workbench/public/models/image-models.json` 与所需站点文件传到目标机的独立暂存目录。首次启动前先把模型表放到 `/opt/infinite-canvas/models/`，否则容器会挂载空目录，模型只按版本号排列。校验 SHA-256 后用 `docker load -i` 导入。将 Compose 配置放在 `/opt/infinite-canvas` 并设置 `.env` 中唯一的变量 `CANVAS_REVISION` 为完整版本号。仅运行此目录的 `docker compose up -d --no-build --pull never --wait`。检查 `http://127.0.0.1:13000/healthz`、SPA 深层链接和容器资源限制。
+
+只更新模型表时，把新文件传到同一目录的临时文件名，再用 `mv` 替换 `/opt/infinite-canvas/models/image-models.json`，用户下次打开页面即生效，不用重建镜像或重启容器。
 
 首次上线前先备份 Nginx 配置，确认端口和站名未占用。用 `site-http.conf` 独立启用同名虚拟主机，验证 Host 及 HTTP-01。用 Certbot webroot 为单一域名签发证书，成功后改用 `site-https.conf`。每次变更都要先 `nginx -t` 再 `systemctl reload nginx`。不要重建主站或旧生图站。证书续期使用相同 webroot，并在续期成功后检查并平滑重载 Nginx。
 

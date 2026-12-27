@@ -11,7 +11,7 @@ trap 'rm -rf "$ctx"' EXIT
 pnpm --filter @infinite-canvas/web typecheck
 pnpm --filter @infinite-canvas/web build
 mkdir "$ctx/dist"
-cp -R apps/web/dist/assets apps/web/dist/icons apps/web/dist/index.html apps/web/dist/logo.svg apps/web/dist/web-init.js "$ctx/dist/"
+cp -R apps/web/dist/assets apps/web/dist/models apps/web/dist/icons apps/web/dist/index.html apps/web/dist/logo.svg apps/web/dist/web-init.js "$ctx/dist/"
 cp deploy/yuren/{Dockerfile,nginx.conf} LICENSE "$ctx/"
 [[ "$(git rev-parse HEAD)" == "$revision" && -z "$(git status --porcelain)" ]]
 docker buildx build --platform linux/amd64 --load --provenance=false \

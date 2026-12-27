@@ -10,6 +10,9 @@ services:
     cpus: 0.5
     mem_limit: 128m
     read_only: true
+    volumes:
+      # 替换 models/image-models.json 即可更新模型表，无需重启。
+      - ./models:/srv/canvas/models:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
     cap_drop:

@@ -1,0 +1,9 @@
+[
+    { "id": "gpt-image-2.6-sunburst", "quality": 1415, "source": "https://arena.ai/leaderboard/image/text-to-image" },
+    { "id": "gpt-image-2.6-flare", "quality": 1376, "source": "https://arena.ai/leaderboard/image/text-to-image" },
+    { "id": "gpt-image-2.5-sunburst", "quality": 1428, "source": "https://arena.ai/leaderboard/image/text-to-image" },
+    { "id": "gpt-image-2.5-flare", "quality": 1399, "source": "https://arena.ai/leaderboard/image/text-to-image" },
+    { "id": "gpt-image-2", "quality": 1380, "source": "https://arena.ai/leaderboard/image/text-to-image" },
+    { "id": "grok-imagine-image-2.0", "quality": 1318, "source": "https://arena.ai/leaderboard/image/text-to-image" },
+    { "id": "grok-imagine-image", "quality": 1169, "source": "https://benchlm.ai/image-models" }
+]

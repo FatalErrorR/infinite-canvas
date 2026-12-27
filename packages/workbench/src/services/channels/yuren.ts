@@ -1,11 +1,28 @@
 import { nanoid } from "nanoid";
-import { ImportError, listYurenImages, YUREN_ORIGIN, type ImagePlatform } from "@infinite-canvas/model-runtime/yuren-images";
-import type { ModelChannel } from "@infinite-canvas/shared/channels";
-import { encodeGroupModel, useConfigStore, withChannels, type AiConfig } from "@workbench/stores/use-config-store";
+import { ImportError, listYurenImages, parseImageScores, sortImages, YUREN_ORIGIN, type ImagePlatform } from "@infinite-canvas/model-runtime/yuren-images";
+import type { ModelChannel, ModelGroup } from "@infinite-canvas/shared/channels";
+import { encodeGroupModel, modelOptionName, useConfigStore, withChannels, type AiConfig } from "@workbench/stores/use-config-store";
 import { CANVAS_ORIGIN, credential, secretSlot } from "./browser";
 import { channels } from "./runtime";
 
-export type ImportDetails = { platform?: ImagePlatform; groupName?: string; expiresAt?: number };
+export type ImportDetails = { platform?: ImagePlatform; groupName?: string; expiresAt?: number; background?: boolean };
+
+// Served as a separate file, so replacing it is enough to update the scores. Without it,
+// models are ordered by version number.
+let scores: Promise<Map<string, number>> | undefined;
+function imageScores() {
+    return scores ??= fetch("/models/image-models.json", { cache: "no-cache", signal: AbortSignal.timeout(20_000) })
+        .then(async (response) => parseImageScores(response.ok && await response.json()))
+        .catch(() => new Map());
+}
+
+// The picked model stays for as long as the gateway offers it, and returns with it. A new
+// model is listed first but only becomes the default once it has a score.
+function chooseModel({ pickedImageModel }: AiConfig, { id, models }: Pick<ModelGroup, "id" | "models">, known: Map<string, number>) {
+    const model = models.find(({ name }) => encodeGroupModel(id, name) === pickedImageModel)
+        ?? models.find(({ name }) => known.has(name.toLowerCase())) ?? models[0];
+    return encodeGroupModel(id, model.name);
+}
 
 function assertActive(signal?: AbortSignal, expiresAt?: number) {
     if (signal?.aborted || (expiresAt !== undefined && Date.now() >= expiresAt)) throw new ImportError("expired");
@@ -23,7 +40,7 @@ async function changeChannels<T>(mutate: (saved: ModelChannel[]) => Promise<T>) 
 
 // Commit the secret and the channel metadata before publishing the new selection.
 // Zustand writes preferences synchronously after changing its in-memory state.
-async function commit(previous: ModelChannel[], next: ModelChannel[], groupId: string, key: string | null, selection: string, signal?: AbortSignal, expiresAt?: number) {
+async function commit(previous: ModelChannel[], next: ModelChannel[], groupId: string, key: string | null, select: (config: AiConfig) => string, signal?: AbortSignal, expiresAt?: number) {
     const slot = secretSlot(groupId);
     const before = credential(groupId);
     const old = useConfigStore.getState().config;
@@ -36,9 +53,8 @@ async function commit(previous: ModelChannel[], next: ModelChannel[], groupId: s
         const metadata = await channels.save(next);
         saved = true;
         assertActive(signal, expiresAt);
-        const config: AiConfig = withChannels({ ...old, model: "", imageModel: selection }, metadata);
         published = true;
-        useConfigStore.setState({ config });
+        useConfigStore.setState(({ config }) => ({ config: withChannels({ ...config, model: "", imageModel: select(config) }, metadata) }));
         if (!key) localStorage.removeItem(slot);
     } catch (error) {
         if (key && !before) localStorage.removeItem(slot);
@@ -53,7 +69,8 @@ async function commit(previous: ModelChannel[], next: ModelChannel[], groupId: s
 export async function importYurenKey(value: string, details: ImportDetails = {}, signal?: AbortSignal, refreshId?: string) {
     if (location.origin !== CANVAS_ORIGIN || !window.isSecureContext) throw new ImportError("expired");
     const key = value.trim();
-    const models = await listYurenImages(key, details.platform, signal);
+    const known = await imageScores();
+    const models = sortImages(await listYurenImages(key, details.platform, signal, known), known);
     return changeChannels(async (saved) => {
         const current = saved.find((item) => credential(item.groups[0].id) === key);
         if (refreshId && current?.id !== refreshId) throw new ImportError("expired");
@@ -68,22 +85,32 @@ export async function importYurenKey(value: string, details: ImportDetails = {},
             groups: [{ id: groupId, name, models, apiKey: "", hasApiKey: true }],
         };
         const next = current ? saved.map((item) => item === current ? channel : item) : [...saved, channel];
-        const selected = useConfigStore.getState().config.imageModel;
-        const model = models.find((item) => encodeGroupModel(groupId, item.name) === selected)
-            ?? models.find((item) => item.name === "gpt-image-2")
-            ?? models.find((item) => item.name !== "grok-imagine-edit") ?? models[0];
-        await commit(saved, next, groupId, key, encodeGroupModel(groupId, model.name), signal, details.expiresAt);
-        return { count: models.length, model: model.name };
+        // A background refresh never moves the user to another key.
+        await commit(saved, next, groupId, key, (config) => details.background && !config.imageModel.startsWith(groupId + "::") ? config.imageModel
+            : chooseModel(config, { id: groupId, models }, known), signal, details.expiresAt);
+        return { count: models.length, model: modelOptionName(useConfigStore.getState().config.imageModel) };
     });
+}
+
+function platformOf(group: ModelGroup): ImagePlatform | undefined {
+    const scripts = new Set(group.models.map((item) => item.scriptId));
+    return scripts.size !== 1 ? undefined : scripts.has("grok-image") ? "grok" : "openai";
 }
 
 export function refreshYurenKey(channel: ModelChannel, signal?: AbortSignal) {
     const group = channel.groups[0];
     const key = credential(group.id);
     if (!key) throw new ImportError("invalid");
-    const scripts = new Set(group.models.map((item) => item.scriptId));
-    const platform = scripts.size !== 1 ? undefined : scripts.has("grok-image") ? "grok" : "openai";
-    return importYurenKey(key, { platform }, signal, channel.id);
+    return importYurenKey(key, { platform: platformOf(group) }, signal, channel.id);
+}
+
+// Runs once per page load, after the first render. A failed or empty answer keeps the saved list.
+export async function refreshImageModels() {
+    if (!(await imageScores()).size) return;
+    for (const { id, groups: [group] } of useConfigStore.getState().config.channels) try {
+        const key = credential(group.id);
+        if (key) await importYurenKey(key, { platform: platformOf(group), background: true }, undefined, id);
+    } catch { /* Updating by hand reports the reason. */ }
 }
 
 export function removeYurenKey(id: string) {
@@ -92,7 +119,8 @@ export function removeYurenKey(id: string) {
         if (!channel) throw new ImportError("expired");
         const groupId = channel.groups[0].id;
         const next = saved.filter((item) => item.id !== id);
-        const current = useConfigStore.getState().config.imageModel;
-        await commit(saved, next, groupId, null, current.startsWith(groupId + "::") ? "" : current);
+        const known = await imageScores();
+        await commit(saved, next, groupId, null, (config) => !config.imageModel.startsWith(groupId + "::") ? config.imageModel
+            : next.length ? chooseModel(config, next[0].groups[0], known) : "");
     });
 }
