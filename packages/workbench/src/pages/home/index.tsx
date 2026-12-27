@@ -23,12 +23,13 @@ import { useCopyText } from "@workbench/hooks/use-copy-text";
 import { useGroupedImagePreview } from "@workbench/hooks/use-grouped-image-preview";
 import { useReferenceImages } from "@workbench/hooks/use-reference-images";
 import { useReferencePaste } from "@workbench/hooks/use-reference-paste";
+import { useCreateConfig } from "@workbench/hooks/use-create-config";
 import { ALL_PROMPTS_OPTION, type Prompt } from "@workbench/services/api/prompts";
 import { savePromptAssets } from "@workbench/services/prompt-assets";
 import { stageCreateDraft } from "@workbench/services/create/draft";
 import { greeting } from "@workbench/lib/greeting";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
-import { useConfigStore, useEffectiveConfig } from "@workbench/stores/use-config-store";
+import { useConfigStore } from "@workbench/stores/use-config-store";
 import type { CreateMode } from "@workbench/services/create/logs";
 
 type HomeMode = "create" | "canvas";
@@ -38,8 +39,7 @@ const MATERIALS_LOAD_AHEAD = 480;
 
 export default function HomePage() {
     const navigate = useNavigate();
-    const config = useEffectiveConfig();
-    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const { config, updateConfig } = useCreateConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const projects = useCanvasStore((state) => state.projects);
     const hydrated = useCanvasStore((state) => state.hydrated);

@@ -17,14 +17,15 @@ import { AssetPickerModal } from "@workbench/components/canvas/asset-picker-moda
 import { useGroupedImagePreview } from "@workbench/hooks/use-grouped-image-preview";
 import { useReferenceImages } from "@workbench/hooks/use-reference-images";
 import { useReferencePaste } from "@workbench/hooks/use-reference-paste";
+import { useCreateConfig } from "@workbench/hooks/use-create-config";
 import { useCreateGeneration } from "./use-create-generation";
-import { isRuntimeOptionKey, runtimeOptionsFromLog, type RuntimeOptions } from "./create-runtime-config";
+import { runtimeOptionsFromLog } from "./create-runtime-config";
 import { GenerationRecordDeletion, readGenerationRecords } from "@workbench/services/generation-records";
 import { storage } from "@workbench/services/storage/runtime";
 import { readImageBlob } from "@workbench/services/image-storage";
 import { readMediaBlob } from "@workbench/services/file-storage";
 import { saveGeneratedAsset } from "@workbench/stores/use-asset-store";
-import { findGroupModel, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { findGroupModel, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { takeCreateDraft } from "@workbench/services/create/draft";
 import type { ReferenceImage } from "@workbench/types/image";
@@ -52,8 +53,7 @@ const PRESET_PROMPTS = network.kind === "browser" ? [
 ];
 
 export default function CreatePage() {
-    const effectiveConfig = useEffectiveConfig();
-    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const { config: generationConfig, updateConfig, rememberOptions } = useCreateConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [logs, setLogs] = useState<CreateLog[]>([]);
     const [activeSessionId, setActiveSessionId] = useState<string>(() => createSessionId());
@@ -81,19 +81,13 @@ export default function CreatePage() {
     const upsert = useCallback((log: CreateLog) => setLogs((items) => [log, ...items.filter((item) => item.id !== log.id)]), []);
     const update = useCallback((id: string, updater: (log: CreateLog) => CreateLog) => setLogs((items) => items.map((item) => item.id === id ? updater(item) : item)), []);
     const remove = useCallback((ids: string[]) => setLogs((items) => items.filter((item) => !ids.includes(item.id))), []);
-    const [runtimeOptions, setRuntimeOptions] = useState<RuntimeOptions>({});
-    const generationConfig = useMemo(() => ({ ...effectiveConfig, ...runtimeOptions }), [effectiveConfig, runtimeOptions]);
-    const updateCreateConfig = useCallback(<K extends Exclude<keyof AiConfig, "channels">>(key: K, value: AiConfig[K]) => {
-        if (isRuntimeOptionKey(key)) setRuntimeOptions((current) => ({ ...current, [key]: value }));
-        else updateConfig(key, value);
-    }, [updateConfig]);
     const generation = useCreateGeneration({ upsert, update, remove }, pageSignal, generationConfig);
     const agent = useCreateAgent({ config: generationConfig, openConfigDialog });
     const agentThread = agent.threads.find((thread) => thread.id === activeSessionId);
     const sessions = useMemo(() => mergeSessions(createSessions(logs), agent.threads.map(agentSession)), [logs, agent.threads]);
     const entries = useMemo(() => sessionLogs(logs, activeSessionId), [logs, activeSessionId]);
     const agentRunning = agent.runningSession === activeSessionId;
-    const contextWindow = findGroupModel(effectiveConfig, effectiveConfig.textModel)?.model?.agentSettings?.contextWindow;
+    const contextWindow = findGroupModel(generationConfig, generationConfig.textModel)?.model?.agentSettings?.contextWindow;
     const running = Boolean(generation.runningSessions[activeSessionId]) || Boolean(agent.runningSession);
 
     const applySessionMode = useCallback((id: string) => {
@@ -377,10 +371,9 @@ export default function CreatePage() {
     };
 
     const reuse = async (log: CreateLog) => {
-        const patch = runtimeOptionsFromLog(log);
         setType(log.kind);
         setPrompt(log.prompt);
-        setRuntimeOptions((prev) => ({ ...prev, ...patch }));
+        rememberOptions(runtimeOptionsFromLog(log));
         await acceptReferences(log.references, pageAbort(), "replace");
     };
 
@@ -463,7 +456,7 @@ export default function CreatePage() {
         references,
         running,
         config: generationConfig,
-        updateConfig: updateCreateConfig,
+        updateConfig,
         onGenerate: generate,
         onAddFiles: (files: File[]) => void addReferenceFiles(files, pageAbort()),
         onRemoveReference: (id: string) => setReferences((items) => items.filter((item) => item.id !== id)),

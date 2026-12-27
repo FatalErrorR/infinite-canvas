@@ -213,7 +213,7 @@ async function stored(page) {
         const prefs = JSON.parse(localStorage.getItem("infinite-canvas-v1:ai_config_store") || "{}");
         return { privateOk, count: slots.length, valid: slots.every(([, value]) => secrets.includes(value)), channels: channels.length,
             models: channels.map(item => item.groups.flatMap(group => group.models.map(model => model.name))),
-            chosen: prefs.state?.config.imageModel, detached: !window.opener, fits: document.body.scrollWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth };
+            chosen: prefs.state?.config.imageModel, defaults: prefs.state?.config.size + " x" + prefs.state?.config.count, detached: !window.opener, fits: document.body.scrollWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth };
     }, keys);
 }
 
@@ -487,6 +487,78 @@ async function modelTableCheck() {
     pass("Order by key, version and score, saved lists from the previous version, new releases, picked models, withdrawn models, gateway failures, a broken table and key removal");
     await context.close();
 }
+async function rememberCheck() {
+    const { context, stats } = await setup();
+    stats.png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let page = await context.newPage();
+    const params = () => page.getByRole("button", { name: "生成参数" });
+    const picker = () => page.locator('button[title*="YurenAPI /"]').first();
+    const choose = async (...labels) => {
+        await params().click();
+        for (const label of labels) await page.locator("[data-radix-popper-content-wrapper]").getByText(label, { exact: true }).first().click();
+        await page.keyboard.press("Escape");
+    };
+    const reopen = async path => {
+        await page.close();
+        page = await context.newPage();
+        await page.goto(CANVAS + path);
+        await params().waitFor();
+    };
+    await connect(page);
+    await submitKey(page);
+    await imported(page);
+    await expect(params()).toContainText("1:1 · 1 张");
+    const { defaults } = await stored(page);
+    await choose("16:9", "高", "4 张");
+    await picker().click();
+    await page.getByRole("option").filter({ hasText: "gpt-image-2.6-flare" }).click();
+    for (const path of ["/create", "/"]) {
+        await reopen(path);
+        await expect(picker()).toContainText("gpt-image-2.6-flare");
+        await expect(params()).toContainText("16:9 · 4 张");
+    }
+    // Nor does a new release with the best score touch them.
+    stats.table = [...table, { id: "gpt-image-3", quality: 1600 }];
+    stats.modelData = [...models, { id: "gpt-image-3", owned_by: "openai" }];
+    for (let visit = 0; visit < 2; visit++) {
+        await reopen("/create");
+        await expect.poll(async () => (await stored(page)).models[0][0]).toBe("gpt-image-3");
+        await expect(picker()).toContainText("gpt-image-2.6-flare");
+        await expect(params()).toContainText("16:9 · 4 张");
+    }
+    // The home page shares the same memory, and canvas defaults stay as they were.
+    await choose("2 张");
+    await reopen("/create");
+    await expect(params()).toContainText("16:9 · 2 张");
+    if (report) {
+        await params().click();
+        await page.waitForTimeout(400);
+        await snap(page, "remembered-settings");
+        await page.keyboard.press("Escape");
+    }
+    assert.equal((await stored(page)).defaults, defaults);
+    await page.locator('[contenteditable="true"]').first().fill("A lighthouse at dawn");
+    await button(page, "生成").click();
+    await expect.poll(() => stats.paid.length).toBe(2);
+    for (const { body } of stats.paid) {
+        assert.equal(body.model, "gpt-image-2.6-flare");
+        assert.equal(body.quality, "high");
+        const [width, height] = body.size.split("x").map(Number);
+        assert(Math.abs(width / height - 16 / 9) < 0.02, body.size);
+    }
+    // Changing a default in settings wins over what was remembered for that option only.
+    await button(page, "设置").first().click();
+    await page.getByRole("tab", { name: /偏好/ }).or(page.getByRole("button", { name: /偏好/ })).first().click();
+    await page.getByRole("combobox", { name: "图片张数默认值" }).click();
+    await page.getByRole("option", { name: "3 张", exact: true }).click();
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(params()).toContainText("16:9 · 3 张");
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("Model, size, quality and count survive reopening on both pages, reach the request, and yield to a new default in settings");
+    await context.close();
+}
 async function failureCheck() {
     const { context, stats } = await setup();
     const page = await context.newPage();
@@ -734,6 +806,7 @@ try {
     await run(true);
     await manualCheck();
     await modelTableCheck();
+    await rememberCheck();
     await failureCheck();
     await messageCheck();
     await canvasCheck();

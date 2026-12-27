@@ -53,6 +53,8 @@ export type AiConfig = {
     autoFocusOnSelect: boolean;
     generateImageThumbnails: boolean;
     generationOptions: GenerationOptions;
+    /** 首页与创作页上次使用的生成参数，优先于上面的默认值。 */
+    createOptions: Partial<AiConfig>;
 };
 
 export const CONFIG_STORE_KEY = "infinite-canvas-v1:ai_config_store";
@@ -95,6 +97,7 @@ export const defaultConfig: AiConfig = {
     autoFocusOnSelect: false,
     generateImageThumbnails: false,
     generationOptions: defaultGenerationOptions,
+    createOptions: {},
 };
 
 type ConfigStore = {
@@ -181,7 +184,12 @@ export const useConfigStore = create<ConfigStore>()(persist(
         configModel: null,
         autoFetchGroupId: null,
         shouldPromptContinue: false,
-        updateConfig: (key, value) => set(({ config }) => ({ config: { ...config, ...(key === "imageModel" && { pickedImageModel: value as string }), [key]: value } })),
+        updateConfig: (key, value) => set(({ config }) => {
+            // 在偏好设置里改了默认值，就不再沿用创作页记住的同一项参数。
+            const createOptions = { ...config.createOptions };
+            delete createOptions[key];
+            return { config: { ...config, createOptions, ...(key === "imageModel" && { pickedImageModel: value as string }), [key]: value } };
+        }),
         isAiConfigReady: (config, model) => !getModelConfigIssue(config, model),
         openConfigDialog: (shouldPromptContinue = false, tab = "builtin:channels", configModel: string | null = null) => set({ isConfigOpen: true, shouldPromptContinue, configSelection: { tab }, configModel }),
         setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen, configModel: null }),

@@ -2,7 +2,7 @@ import { inferMediaScale } from "@workbench/lib/media-size";
 import type { CreateLog } from "@workbench/services/create/logs";
 import type { AiConfig } from "@workbench/stores/use-config-store";
 
-/** 创作页运行时可临时调整的生成参数；偏好设置中的值作为每次打开页面时的默认值。 */
+/** 创作页可单独调整并记住的生成参数；没有调整过的项使用偏好设置中的默认值。 */
 export const runtimeOptionKeys = [
     "quality", "size", "imageScale", "count", "background",
     "videoSize", "vquality", "videoSeconds", "videoGenerateAudio", "videoWatermark", "videoMode",
@@ -17,7 +17,7 @@ export function isRuntimeOptionKey(key: PropertyKey): key is RuntimeOptionKey {
 
 export type RuntimeOptions = Partial<Pick<AiConfig, RuntimeOptionKey>>;
 
-/** 从创作记录提取可回填到当前会话临时配置的参数；忽略所有模型字段，不覆盖全局默认偏好。 */
+/** 从创作记录提取可回填到创作页的参数；忽略所有模型字段，不覆盖全局默认偏好。 */
 export function runtimeOptionsFromLog(log: CreateLog): RuntimeOptions {
     if (!log.config) return {};
     if (log.kind === "image") {
