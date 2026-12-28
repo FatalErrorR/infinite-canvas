@@ -1,5 +1,5 @@
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
-import { CircleAlert, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { CircleAlert, FolderOpen, Info, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -64,10 +64,11 @@ export function ConfigLocalStorage({ signal }: { signal: AbortSignal }) {
         { label: "资产", bytes: assetBytes, percent: assetPercent, color: assetColor },
         { label: "其他", bytes: otherBytes, percent: otherPercent, color: otherColor },
     ];
+    const browser = usage?.scope === "browser";
     const metrics = usage ? [
-        { label: "占用空间", value: usage.contentBytes, total: null },
-        { label: "已使用", value: usage.usedBytes, total: usage.totalBytes },
-        { label: "剩余空间", value: usage.availableBytes, total: null },
+        { label: browser ? "内容大小" : "占用空间", value: usage.contentBytes, total: null },
+        { label: browser ? "浏览器已用 / 预计配额" : "已使用", value: usage.usedBytes, total: usage.totalBytes },
+        { label: browser ? "预计剩余空间" : "剩余空间", value: usage.availableBytes, total: null },
     ] : [];
 
     return (
@@ -97,9 +98,9 @@ export function ConfigLocalStorage({ signal }: { signal: AbortSignal }) {
                 </section>
             ) : usage ? (
                 <section className="rounded-xl border border-(--storage-line) p-5 sm:p-6" aria-label="资产占用">
-                    <div className="flex items-center justify-between gap-4">
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
                         <h3 className="m-0 text-sm font-semibold">资产占用</h3>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                             {storageInspection.openFolder && <Button type="button" variant="ghost" onClick={() => void storageInspection.openFolder!()}><FolderOpen aria-hidden className="size-3.5" />打开存储文件夹</Button>}
                             <ChannelRemoveConfirmation question="清理未使用的文件？" description="将删除没有被画布、资产、生成记录、聊天和插件使用的图片与音视频。已删除内容的撤销记录可能无法再恢复其中的文件。" onConfirm={cleanup}>
                                 <Button type="button" variant="ghost" disabled={loading}><Trash2 aria-hidden className="size-3.5" />清理未使用文件</Button>
@@ -109,8 +110,12 @@ export function ConfigLocalStorage({ signal }: { signal: AbortSignal }) {
                             </Button>
                         </div>
                     </div>
+                    {browser && <p className="mt-3 flex items-start gap-2 text-sm leading-6 text-(--storage-secondary)">
+                        <Info aria-hidden className="mt-1 size-4 shrink-0" />
+                        <span>作品和历史记录仅保存在当前浏览器，不会自动同步到云端。清除网站数据或更换设备前，请先备份重要作品。</span>
+                    </p>}
                     <div className="mt-6 flex flex-wrap items-center gap-x-8 gap-y-6">
-                        <div className="size-36 shrink-0 sm:size-40">
+                        <div className="mx-auto size-36 shrink-0 sm:mx-0 sm:size-40">
                             <svg viewBox="0 0 120 120" className="size-full -rotate-90" role="img" aria-label={`资产 ${formatStorageBytes(assetBytes)}，占 ${formatStoragePercent(assetPercent)}；其他 ${formatStorageBytes(otherBytes)}，占 ${formatStoragePercent(otherPercent)}`}>
                                 <circle cx="60" cy="60" r="50" fill="none" stroke="var(--storage-track)" strokeWidth="16" />
                                 {contentBytes > 0 && <>
@@ -119,9 +124,9 @@ export function ConfigLocalStorage({ signal }: { signal: AbortSignal }) {
                                 </>}
                             </svg>
                         </div>
-                        <div className="w-full min-w-0 flex-1 space-y-3 sm:w-56 sm:flex-none">
+                        <div className="w-full min-w-0 space-y-3 sm:w-56">
                             {parts.map((part) => (
-                                <div key={part.label} className="flex items-center gap-2 text-sm">
+                                <div key={part.label} className="flex items-center gap-1.5 text-xs sm:gap-2 sm:text-sm">
                                     <span className="size-2 shrink-0 rounded-full" style={{ background: part.color }} />
                                     <span>{part.label}</span>
                                     <span className="ml-auto font-medium tabular-nums">{formatStorageBytes(part.bytes)}</span>
@@ -133,7 +138,7 @@ export function ConfigLocalStorage({ signal }: { signal: AbortSignal }) {
                             {metrics.map((metric) => (
                                 <div key={metric.label} className="min-w-0">
                                     <div className="text-xs text-(--storage-secondary)">{metric.label}</div>
-                                    <div className="mt-0.5 flex items-baseline gap-1.5">
+                                    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
                                         <span className="text-2xl font-semibold tracking-tight tabular-nums">{metric.value === null ? "—" : formatStorageBytes(metric.value)}</span>
                                         {metric.value !== null && metric.total !== null && <span className="text-xs text-(--storage-tertiary) tabular-nums">/ {formatStorageBytes(metric.total)}</span>}
                                     </div>
@@ -141,6 +146,9 @@ export function ConfigLocalStorage({ signal }: { signal: AbortSignal }) {
                             ))}
                         </div>
                     </div>
+                    {browser && <p className="mt-5 border-t border-(--storage-line) pt-4 text-xs leading-5 text-(--storage-secondary)">
+                        内容大小由 Canvas 统计。用量、配额和剩余空间由浏览器估算，实际可用空间可能有所不同。
+                    </p>}
                 </section>
             ) : null}
         </div>
