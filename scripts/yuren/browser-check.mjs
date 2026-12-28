@@ -173,8 +173,9 @@ async function prepare({ context, stats }, isGrok = false) {
     const page = await context.newPage();
     await page.goto(SITE + "/dashboard");
     await at(page, "quick-connect-open").click();
+    await at(page, "quick-connect-target-canvas").click();
     await at(page, "quick-connect-guide-continue").click();
-    await expect(at(page, "quick-connect-channel")).toHaveValue("image");
+    await expect(at(page, "quick-connect-target-canvas")).toHaveAttribute("aria-pressed", "true");
     const select = at(page, "quick-connect-group");
     assert.equal(await select.locator("option").count(), 2);
     await select.selectOption(isGrok ? "3" : "2");

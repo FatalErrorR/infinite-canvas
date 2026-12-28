@@ -13,15 +13,15 @@ import sendDark from "./send-dark.webp";
 const steps = [
     {
         title: "开始接入",
-        description: <>登录 YurenAPI，在仪表盘的「即刻接入」中点击<strong>「开始接入」</strong>。若弹出教程，点击<strong>「去选分组」</strong>。</>,
+        description: <>登录 YurenAPI，在仪表盘的「即刻接入」中点击<strong>「开始接入」</strong>。若弹出教程，先选<strong>「Canvas 生图」</strong>，再点「去选分组」。</>,
         image: { light: startLight, dark: startDark },
         alt: "仪表盘的「开始接入」按钮位于即刻接入卡片底部",
     },
     {
         title: "生成密钥",
-        description: <>将渠道设为<strong>「生图」</strong>，选择平台提供的服务分组。确认密钥名称后点击<strong>「生成 API Key」</strong>。</>,
+        description: <>在<strong>「Canvas 生图」</strong>选择服务分组，确认密钥名称，点击<strong>「生成 API Key」</strong>。</>,
         image: { light: selectLight, dark: selectDark },
-        alt: "生图渠道下可选择服务分组、修改密钥名称，右下角是「生成 API Key」按钮",
+        alt: "选择 Canvas 生图后可选择服务分组、修改密钥名称，右下角是「生成 API Key」按钮",
     },
     {
         title: "导入画布",
@@ -87,11 +87,11 @@ export function Component() {
                 <div className="divide-y border-y text-sm">
                     <details className="group">
                         <summary className="flex cursor-pointer items-center justify-between gap-3 py-4 font-medium">怎样重新打开接入教程？<ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" /></summary>
-                        <p className="pb-4 leading-6 text-muted-foreground">在 YurenAPI 仪表盘点击「开始接入」，再点击弹窗右上角的「接入教程」。也可以在 Canvas 的「设置 → 生图渠道」打开本页。</p>
+                        <p className="pb-4 leading-6 text-muted-foreground">在 YurenAPI 仪表盘点击「开始接入」，点击右上角的「接入教程」，切换到「Canvas 生图」。也可以在 Canvas 的「设置 → 生图渠道」打开本页。</p>
                     </details>
                     <details className="group">
-                        <summary className="flex cursor-pointer items-center justify-between gap-3 py-4 font-medium">没有「生图」渠道或找不到模型？<ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" /></summary>
-                        <p className="pb-4 leading-6 text-muted-foreground">「生图」渠道只显示平台为你开放、名称含「生图」或「生圖」的服务分组。如果没有可选分组，请联系管理员。导入时，Canvas 会根据密钥实际可用的模型进行验证。</p>
+                        <summary className="flex cursor-pointer items-center justify-between gap-3 py-4 font-medium">没有「Canvas 生图」或找不到模型？<ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" /></summary>
+                        <p className="pb-4 leading-6 text-muted-foreground">「Canvas 生图」只显示平台为你开放、名称含「生图」或「生圖」的服务分组。如果没有可选分组，请联系管理员。导入时，Canvas 会根据密钥实际可用的模型进行验证。</p>
                     </details>
                     <details className="group">
                         <summary className="flex cursor-pointer items-center justify-between gap-3 py-4 font-medium">窗口被拦截或导入超时？<ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" /></summary>
