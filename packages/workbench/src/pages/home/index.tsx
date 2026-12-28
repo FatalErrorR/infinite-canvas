@@ -9,6 +9,7 @@ import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { toast } from "sonner";
 import { nanoid } from "nanoid";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+import { YurenGuideLink } from "@workbench/components/layout/yuren-channels";
 import { PromptMasonry } from "@workbench/components/prompts/prompt-masonry";
 import { usePromptList } from "@workbench/components/prompts/use-prompt-list";
 import { PromptDetailDialog } from "@workbench/components/prompts/prompt-detail-dialog";
@@ -137,7 +138,10 @@ export default function HomePage() {
                         </div>
                     </LayoutGroup>
                     {network.kind === "browser" && !config.channels.length && mode === "create" && (
-                        <Button className="mt-3 gap-1" variant="link" onClick={() => openConfigDialog(false)}>连接 YurenAPI · 导入 API Key</Button>
+                        <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4">
+                            <Button className="px-0" variant="link" onClick={() => openConfigDialog(false)}>连接 YurenAPI · 导入 API Key</Button>
+                            <YurenGuideLink />
+                        </div>
                     )}
                 </header>
             </FadeContent>

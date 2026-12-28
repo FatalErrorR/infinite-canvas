@@ -6,6 +6,11 @@ import { Toaster } from "@infinite-canvas/workbench/components/ui/sonner";
 export const router = createBrowserRouter([
     { path: "/connect", element: <><YurenConnectPage /><Toaster /></> },
     {
+        path: "/connect/guide",
+        lazy: () => import("@infinite-canvas/workbench/pages/connect-guide"),
+        hydrateFallbackElement: <div role="status" className="grid h-dvh place-items-center text-muted-foreground">正在打开接入教程…</div>,
+    },
+    {
         lazy: () => import("./layout"),
         hydrateFallbackElement: <div role="status" className="grid h-dvh place-items-center text-sm text-muted-foreground">正在打开无限画布…</div>,
         errorElement: <main className="grid h-dvh place-items-center text-sm">

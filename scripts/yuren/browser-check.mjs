@@ -18,10 +18,10 @@ const SITE = "https://yurenapi.cn";
 const CANVAS = "https://canvas.yurenapi.com";
 const USER = { id: 1, username: "test", email: "test@example.org", role: "user", balance: 9, concurrency: 2, status: "active", allowed_groups: null, created_at: "2026-01-01T00:00:00Z" };
 const groups = [
-    { id: 1, platform: "openai", name: "Text", status: "active", allow_responses_image_generation_tool: true },
+    { id: 1, platform: "openai", name: "Text", status: "active", allow_image_generation: true },
     { id: 2, platform: "openai", name: "生图工作室", status: "active", allow_image_generation: true },
-    { id: 3, platform: "grok", name: "Grok Studio", status: "active", allow_image_generation: true },
-    { id: 4, platform: "openai", name: "Expired", status: "inactive", allow_image_generation: true },
+    { id: 3, platform: "grok", name: "Grok 生圖", status: "active" },
+    { id: 4, platform: "openai", name: "过期生图", status: "inactive", allow_image_generation: true },
     { id: 5, platform: "anthropic", name: "Image", status: "active", allow_image_generation: true },
 ];
 // Fixed scores keep the expected order independent of the published table. The gateway
@@ -173,7 +173,8 @@ async function prepare({ context, stats }, isGrok = false) {
     const page = await context.newPage();
     await page.goto(SITE + "/dashboard");
     await at(page, "quick-connect-open").click();
-    await at(page, "quick-connect-channel").selectOption("image");
+    await at(page, "quick-connect-guide-continue").click();
+    await expect(at(page, "quick-connect-channel")).toHaveValue("image");
     const select = at(page, "quick-connect-group");
     assert.equal(await select.locator("option").count(), 2);
     await select.selectOption(isGrok ? "3" : "2");

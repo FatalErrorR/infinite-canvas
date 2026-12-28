@@ -9,7 +9,9 @@
 - 每个模型记住自己来自哪把密钥，生成时只使用这把密钥。GPT、Grok、Banana 各用一把时可以同时保存。
 - 收录带版本号的 `gpt-image-*` 与 `grok-imagine-image-*`、Gemini 平台分组中的 `gemini-*-image*`、模型表中的 ID，以及明确声明图片输出或生成能力、符合对应网关协议的 ID。隐藏用途不明的别名。平台标记只缩小模型范围，实际授权由 YurenAPI 决定。
 - 独立站禁用动态调用脚本、第三方工作台插件、配置导入及导出。提示词库仍可读取 GitHub 上的 JSON，不附带密钥。
-- 当前发布范围仅含 Canvas。主站后续在用户选中已授权、有效、允许生图的 OpenAI、Grok 或 Gemini 分组且已成功建 Key 后，明确征得同意再打开新窗口。应保留复制和稍后处理选项，取消、超时和重试复用同一把密钥。
+- 主站「即刻接入」只将当前账号可用且已启用、后台名称含「生图」或「生圖」的分组列入生图渠道。密钥名称、备注和生图开关不参与分类。可用模型按密钥验证，实际授权和计费由 YurenAPI 负责。
+- 有生图分组时，首次打开「即刻接入」会展示操作指引，同一浏览器按主站账号记录展示状态。可通过弹窗右上角的「接入教程」重看，完整图文教程在 `/connect/guide`。用户点击「导入到 Canvas」后才向新窗口传递密钥，取消、超时和重试均可复用同一把密钥。
+- 两站配套更新时先发布 Canvas，再发布主站，确保新教程和 `auto` 标记已可用。`auto` 用于没有单一受支持平台标记的分组，按手动导入流程识别可用的生图模型。
 
 ## 跨窗口约定 v1
 
@@ -18,7 +20,7 @@
 | 方向 | type | 额外字段 |
 | --- | --- | --- |
 | Canvas 到主站 | `yuren.canvas.ready` | 无 |
-| 主站到 Canvas | `yuren.canvas.import` | `key`、`platform`（`openai`、`grok` 或 `gemini`）、`groupName` |
+| 主站到 Canvas | `yuren.canvas.import` | `key`、`platform`（`openai`、`grok`、`gemini` 或 `auto`）、`groupName` |
 | 主站到 Canvas | `yuren.canvas.cancel` | 无 |
 | Canvas 到主站 | `yuren.canvas.result` | `status`（`ok` 或 `failed`） |
 

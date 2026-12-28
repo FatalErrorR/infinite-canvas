@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, KeyRound, LoaderCircle, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowRight, BookOpen, KeyRound, LoaderCircle, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
@@ -11,6 +11,13 @@ import { importYurenKey, keyKind, refreshYurenKey, removeYurenKey, renameYurenKe
 import { stageCreateDraft } from "@workbench/services/create/draft";
 import { useConfigStore } from "@workbench/stores/use-config-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+
+export function YurenGuideLink() {
+    return <a href="/connect/guide" target="_blank" rel="noopener noreferrer"
+        className="inline-flex min-h-9 items-center gap-1.5 rounded-sm text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+        <BookOpen aria-hidden className="size-4" />即刻接入教程<span className="sr-only">（新窗口打开）</span>
+    </a>;
+}
 
 export function YurenChannels({ connect = false, signal }: { connect?: boolean; signal?: AbortSignal }) {
     const navigate = useNavigate();
@@ -83,7 +90,10 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
     const busy = Boolean(state);
     return <section className="mx-auto w-full max-w-2xl space-y-6" aria-label="YurenAPI 生图渠道">
         <header className="space-y-2">
-            <h2 className="flex items-center gap-2 text-lg font-semibold"><KeyRound className="size-5" />连接 YurenAPI</h2>
+            <div className="flex flex-wrap items-center justify-between gap-x-3">
+                <h2 className="flex items-center gap-2 text-lg font-semibold"><KeyRound className="size-5" />连接 YurenAPI</h2>
+                {!busy && <YurenGuideLink />}
+            </div>
             <p className="text-sm leading-6 text-muted-foreground">使用生图分组的 API Key 获取可用模型。导入不会生成图片或消耗生图额度。</p>
         </header>
         {!secure ? <p role="alert" className="text-sm">请通过 <a className="underline" href={CANVAS_ORIGIN + "/connect"}>Canvas 正式 HTTPS 站点</a> 连接。</p>
@@ -110,8 +120,8 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
                 {error && <p role="alert" className="text-sm leading-6 text-destructive">{error}</p>}
             </form>}
         <p id="key-notice" className="rounded-xl bg-muted/60 p-4 text-xs leading-5 text-muted-foreground">
-            密钥以明文保存在这台设备的浏览器中，请勿在共享设备上导入。可在「设置 → 生图渠道」移除本机密钥。要让密钥彻底失效，请在
-            <a href={YUREN_ORIGIN + "/keys"} target="_blank" rel="noopener noreferrer" className="mx-1 underline underline-offset-2">YurenAPI 密钥管理</a>中撤销。
+            密钥以明文保存在此浏览器中，退出 YurenAPI 后仍可用。请勿在共享设备上导入。可在「设置 → 生图渠道」移除本机副本，或在
+            <a href={YUREN_ORIGIN + "/keys"} target="_blank" rel="noopener noreferrer" className="mx-1 underline underline-offset-2">YurenAPI 密钥管理</a>撤销密钥。
         </p>
         {secure && channels.length > 0 && <div>
             <h3 className="mb-2 text-sm font-medium">此浏览器已保存的渠道</h3>
