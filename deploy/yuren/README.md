@@ -5,13 +5,47 @@
 ## 接口与权限
 
 - 入口为 `/connect`。无 opener 时提供手动粘贴。禁止通过 URL 传递密钥。
-- 浏览器直接请求 `https://yurenapi.cn/v1/models`，20 秒超时。GPT 和 Grok 的生成、编辑分别调用同一来源的 `/v1/images/generations`、`/v1/images/edits`，Banana（Gemini 生图）统一调用 `/v1beta/models/{model}:generateContent`。这些请求不使用 Cookie、重定向或本地代理。导入不会启动付费请求。
+- 浏览器直接请求 `https://yurenapi.cn/v1/models`，20 秒超时。GPT 和 Grok 的生成、编辑分别调用同一来源的 `/v1/images/generations`、`/v1/images/edits`，Banana（Gemini 生图）统一调用 `/v1beta/models/{model}:generateContent`。启用「断线取回」后，GPT 和 Grok 优先使用网关的异步任务。这些请求不使用 Cookie、重定向或本地代理。导入不会启动付费请求。
 - 每个模型记住自己来自哪把密钥，生成时只使用这把密钥。GPT、Grok、Banana 各用一把时可以同时保存。
 - 收录带版本号的 `gpt-image-*` 与 `grok-imagine-image-*`、Gemini 平台分组中的 `gemini-*-image*`、模型表中的 ID，以及明确声明图片输出或生成能力、符合对应网关协议的 ID。隐藏用途不明的别名。平台标记只缩小模型范围，实际授权由 YurenAPI 决定。
 - 独立站禁用动态调用脚本、第三方工作台插件、配置导入及导出。提示词库仍可读取 GitHub 上的 JSON，不附带密钥。
 - 主站「即刻接入」只将当前账号可用且已启用、后台名称含「生图」或「生圖」的分组列入生图渠道。密钥名称、备注和生图开关不参与分类。可用模型按密钥验证，实际授权和计费由 YurenAPI 负责。
 - 有生图分组时，首次打开「即刻接入」会展示操作指引，同一浏览器按主站账号记录展示状态。可通过弹窗右上角的「接入教程」重看，完整图文教程在 `/connect/guide`。用户点击「导入到 Canvas」后才向新窗口传递密钥，取消、超时和重试均可复用同一把密钥。
 - 两站配套更新时先发布 Canvas，再发布主站，确保新教程和 `auto` 标记已可用。`auto` 用于没有单一受支持平台标记的分组，按手动导入流程识别可用的生图模型。
+
+## 断线取回
+
+GPT 和 Grok 生图先提交到 `/v1/images/generations/async` 或 `/v1/images/edits/async`，浏览器保存任务编号，再每 3 秒查询一次 `/v1/images/tasks/{id}`。切回标签页或恢复网络时立即查询。断网、刷新或离开页面都不影响网关生成，重新打开后继续查询同一个任务。Banana 没有异步接口，仍使用直接请求。
+
+以下情况改用直接请求：
+
+- 本站没有启用图片转发，见下方「启用」。
+- 网关没有接受任务，例如返回 404 或 503。
+- 任务没有生成图片就结束，例如上游账号额度用完。这种任务不扣费，而直接请求会换用其他账号。违反内容政策的除外，页面会直接提示，不再请求。
+- 图片已生成，但网关连续 1 分钟无法存入对象存储，常见原因是上游只返回链接。之后同一把密钥直到重新打开页面都用直接请求。网关如果在半小时内恢复存储，原任务仍会扣费。
+
+其他规则：
+
+- 提交时断网则无法确认网关是否收到，页面会提示到用量记录核对，不会自动重发。
+- 排队超过 10 分钟会自动取消，不扣费。连续 10 分钟取不到结果时停止等待，重新打开页面会继续。
+- 停止生成只能取消尚未开始的任务，已经开始的仍会完成并计费。
+- 上游只给链接、不给图片内容时，创作页直接显示链接，画布节点双击查看。图片没有存入浏览器，链接失效后无法显示。
+
+### 启用
+
+网关把任务图片存入私有对象存储，只给出短期签名链接。浏览器不能直接读取，由本站 Nginx 转发：
+
+1. 按文件内的说明安装 `task-images.conf`，执行 `nginx -t` 后重载。`curl -I https://canvas.yurenapi.com/task-images/` 应返回 204。
+2. 安排定期清理。改图时上传的参考图保存在网关数据库的 `media_tasks` 表，不会自动清理。以下语句可以重复执行，只清除完成超过一天的请求内容，不影响图片、状态、费用和用量记录：
+
+```sql
+UPDATE media_tasks SET request_body = NULL
+WHERE media_kind = 'image' AND request_body IS NOT NULL
+  AND completed_at < now() - interval '1 day'
+  AND ((status = 'succeeded' AND billing_state = 'settled') OR status IN ('failed', 'cancelled', 'expired'));
+```
+
+删除 `task-images.conf` 并重载 Nginx 即可退回直接请求，不用重新发版。已经提交的任务要等重新启用后才能取回。
 
 ## 跨窗口约定 v1
 

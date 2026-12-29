@@ -37,7 +37,7 @@ async function resultMetadata(session: CanvasSession, task: ModelTask, signal: A
         const asset = Array.isArray(task.result) && task.result[0];
         if (!asset || asset.collection !== "images" || !asset.key) throw new ModelExecutionError("MODEL_RESULT_MISSING");
         const image = await prepareImage(modelAssetUrl(asset), signal);
-        return { ...imageMetadata(image), content: "" };
+        return { ...imageMetadata(image), content: image.url ?? "" };
     }
     const asset = task.result;
     if (!asset || typeof asset === "string" || Array.isArray(asset) || asset.collection !== "media" || !asset.key) throw new ModelExecutionError("MODEL_RESULT_MISSING");

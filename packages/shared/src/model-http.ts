@@ -61,8 +61,9 @@ export type ModelResource = z.infer<typeof modelResourceSchema>;
 export type ModelAsset = ModelResource & { mimeType: string };
 export type ModelStreamEvent<T> = { type: "text"; text: string } | { type: "result"; result: T } | { type: "upstream"; upstream: ModelCallUpstream[] } | { type: "error"; code: ModelErrorCode; message?: string };
 
+/** 只能显示、无法保存的外部图片，key 就是它的链接。 */
 export function modelAssetUrl(asset: ModelAsset) {
-    return `/api/assets/${asset.collection}/${encodeURIComponent(asset.key)}`;
+    return asset.key.startsWith("https://") ? asset.key : `/api/assets/${asset.collection}/${encodeURIComponent(asset.key)}`;
 }
 
 export const modelCallSchema = z.object({
