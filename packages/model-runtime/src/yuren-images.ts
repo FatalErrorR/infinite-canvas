@@ -88,9 +88,11 @@ export function validKey(value: unknown): value is string {
 }
 
 // Do not accept an absolute URL, proxy, endpoint override, cookies or redirects.
-function request(path: "v1/models" | "v1/images/edits" | "v1/images/generations" | `v1beta/models/${string}:generateContent`, key: string, signal: AbortSignal | undefined, body?: FormData | string) {
+type ImagePath = "v1/images/edits" | "v1/images/generations";
+function request(path: "v1/models" | ImagePath | `${ImagePath}/async` | `v1/images/tasks/${string}` | `v1beta/models/${string}:generateContent`, key: string, signal: AbortSignal | undefined,
+    body?: FormData | string, method = body ? "POST" : "GET") {
     return fetch(YUREN_ORIGIN + "/" + path, {
-        method: body ? "POST" : "GET",
+        method,
         credentials: "omit",
         redirect: "error",
         cache: "no-store",
@@ -127,7 +129,7 @@ export async function listYurenImages(key: string, platform?: ImagePlatform, sig
     }
 }
 
-type ImageInput = Pick<ImageModelRequest, "prompt" | "options"> & { model: string; images: Blob[] };
+export type ImageInput = Pick<ImageModelRequest, "prompt" | "options"> & { model: string; images: Blob[] };
 
 function openAIBody({ model, prompt, images, options }: ImageInput) {
     const fields: Record<string, string | number> = {
@@ -204,6 +206,30 @@ function geminiImages({ candidates }: Record<string, unknown>) {
     return images;
 }
 
+function assertAccepted(status: number) {
+    if (status === 401) throw new ModelExecutionError("MODEL_INVALID_KEY");
+    if (status === 403) throw new ModelExecutionError("MODEL_AUTH");
+    if (status === 429) throw new ModelExecutionError("MODEL_LIMITED");
+    if (status < 200 || status > 299) throw new ModelExecutionError("MODEL_FAILED", "生图请求失败（HTTP " + status + "），请检查分组、参数和额度。");
+}
+
+function imageUrls(data: unknown, key: string) {
+    if (!Array.isArray(data)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+    const urls: string[] = [];
+    for (const item of data) {
+        if (!record(item)) continue;
+        if (typeof item.b64_json === "string" && item.b64_json && !item.b64_json.includes(key)) {
+            const mime = item.b64_json.startsWith("/9j/") ? "jpeg" : item.b64_json.startsWith("UklGR") ? "webp" : "png";
+            urls.push("data:image/" + mime + ";base64," + item.b64_json);
+        } else if (typeof item.url === "string" && !item.url.includes(key)
+            && (item.url.startsWith("https://") || /^data:image\/(png|webp|jpeg);base64,/i.test(item.url))) {
+            urls.push(item.url);
+        }
+    }
+    if (!urls.length) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+    return urls;
+}
+
 // This Web edition uses static, reviewed request builders. No dynamic script
 // (including a saved override of a built-in ID) is ever given the credential.
 export async function generateYurenImages(platform: ImagePlatform, key: string, input: ImageInput,
@@ -215,31 +241,67 @@ export async function generateYurenImages(platform: ImagePlatform, key: string, 
     const deadline = timeout && signal ? AbortSignal.any([signal, timeout]) : (timeout ?? signal);
     try {
         const response = await request(path, key, deadline, body);
-        if (response.status === 401) throw new ModelExecutionError("MODEL_INVALID_KEY");
-        if (response.status === 403) throw new ModelExecutionError("MODEL_AUTH");
-        if (response.status === 429) throw new ModelExecutionError("MODEL_LIMITED");
-        if (!response.ok) throw new ModelExecutionError("MODEL_FAILED", "生图请求失败（HTTP " + response.status + "），请检查分组、参数和额度。");
+        assertAccepted(response.status);
         const result: unknown = await response.json();
         if (!record(result) || result.error || (result.code !== undefined && result.code !== 0)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
-        const data = gemini ? geminiImages(result) : result.data;
-        if (!Array.isArray(data)) throw new ModelExecutionError("MODEL_RESULT_MISSING");
-        const urls: string[] = [];
-        for (const item of data) {
-            if (!record(item)) continue;
-            if (typeof item.b64_json === "string" && item.b64_json && !item.b64_json.includes(key)) {
-                const mime = item.b64_json.startsWith("/9j/") ? "jpeg" : item.b64_json.startsWith("UklGR") ? "webp" : "png";
-                urls.push("data:image/" + mime + ";base64," + item.b64_json);
-            } else if (typeof item.url === "string" && !item.url.includes(key)
-                && (item.url.startsWith("https://") || /^data:image\/(png|webp|jpeg);base64,/i.test(item.url))) {
-                urls.push(item.url);
-            }
-        }
-        if (!urls.length) throw new ModelExecutionError("MODEL_RESULT_MISSING");
-        return urls;
+        return imageUrls(gemini ? geminiImages(result) : result.data, key);
     } catch (error) {
         signal?.throwIfAborted();
         if (timeout?.aborted) throw new ModelExecutionError("MODEL_TIMEOUT");
         if (error instanceof ModelExecutionError) throw error;
         throw new ModelExecutionError(error instanceof SyntaxError ? "MODEL_RESULT_MISSING" : "MODEL_NETWORK");
     }
+}
+
+// Leaves the drawing to the gateway and returns the number to ask for it with, or null if this
+// gateway has no image tasks. Never sent twice: a lost answer may already have been charged.
+export async function submitYurenTask(platform: "openai" | "grok", key: string, input: ImageInput,
+    toDataUrl: (blob: Blob) => Promise<string>, signal?: AbortSignal): Promise<string | null> {
+    const body = platform === "grok" ? await grokBody(input, toDataUrl) : openAIBody(input);
+    const timeout = AbortSignal.timeout(600_000);
+    try {
+        const response = await request(input.images.length ? "v1/images/edits/async" : "v1/images/generations/async", key, signal ? AbortSignal.any([signal, timeout]) : timeout, body);
+        if ([404, 405, 501, 503].includes(response.status)) return null;
+        assertAccepted(response.status);
+        const task: unknown = await response.json();
+        if (record(task) && typeof task.id === "string" && /^[\w-]+$/.test(task.id)) return task.id;
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof ModelExecutionError) throw error;
+    }
+    throw new ModelExecutionError("MODEL_NETWORK", "提交时网络中断，无法确认是否已开始生成。请先到 YurenAPI 用量记录查看，再决定是否重试。");
+}
+
+// MODEL_UNAVAILABLE means the question failed, not the picture: ask again.
+export async function readYurenTask(id: string, key: string, signal?: AbortSignal): Promise<{ state: "queued" | "running" } | { state: "succeeded"; urls: string[] }> {
+    const late = new AbortController();
+    let timer = setTimeout(() => late.abort(), 20_000);
+    let task: unknown;
+    try {
+        const response = await request(`v1/images/tasks/${encodeURIComponent(id)}`, key, signal ? AbortSignal.any([signal, late.signal]) : late.signal);
+        // The finished picture comes with the answer and may take a while on a slow line.
+        clearTimeout(timer);
+        timer = setTimeout(() => late.abort(), 600_000);
+        if (response.status === 404) throw new ModelExecutionError("MODEL_TASK_MISSING", "网关已找不到这个生图任务，请到 YurenAPI 用量记录查看后再决定是否重试。");
+        if (response.status === 401 || response.status === 403) assertAccepted(response.status);
+        if (!response.ok) throw new ModelExecutionError("MODEL_UNAVAILABLE");
+        task = await response.json();
+    } catch (error) {
+        signal?.throwIfAborted();
+        throw error instanceof ModelExecutionError ? error : new ModelExecutionError("MODEL_UNAVAILABLE");
+    } finally { clearTimeout(timer); }
+    if (!record(task) || typeof task.status !== "string") throw new ModelExecutionError("MODEL_UNAVAILABLE");
+    if (task.status === "succeeded") {
+        if (task.result_unavailable) throw new ModelExecutionError("MODEL_UNAVAILABLE");
+        if (!record(task.result)) throw new ModelExecutionError("MODEL_RESULT_MISSING", "图片已超过网关的保留时间，无法取回。");
+        return { state: "succeeded", urls: imageUrls(task.result.data, key) };
+    }
+    if (task.status === "unknown") throw new ModelExecutionError("MODEL_FAILED", "网关无法确认这张图片是否已生成。请先到 YurenAPI 用量记录查看，再决定是否重试。");
+    if (["failed", "cancelled", "expired"].includes(task.status)) throw new ModelExecutionError("MODEL_FAILED", "生图任务未完成，请检查提示词、参数和额度后重试。");
+    return { state: task.status === "queued" ? "queued" : "running" };
+}
+
+/** Only a task that has not started can be cancelled. */
+export async function cancelYurenTask(id: string, key: string) {
+    return (await request(`v1/images/tasks/${encodeURIComponent(id)}`, key, AbortSignal.timeout(20_000), undefined, "DELETE")).ok;
 }

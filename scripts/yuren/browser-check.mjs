@@ -66,7 +66,7 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
     const context = process.env.CANVAS_PROFILE ? await browserType.launchPersistentContext(mkdtempSync(join(process.env.CANVAS_PROFILE, "profile-")), options) : await browser.newContext(options);
     opened.push(context);
     context.setDefaultTimeout(live ? 120000 : 10000);
-    const stats = { status: 200, table, modelData: models, models: 0, paid: [], creates: 0, groupId: 0, mode, errors: [] };
+    const stats = { status: 200, table, modelData: models, models: 0, paid: [], tasks: new Map(), asked: 0, cancelled: 0, creates: 0, groupId: 0, mode, errors: [] };
     await context.addInitScript(({ site, user, lang, mode }) => {
         if (location.origin === site) {
             localStorage.setItem("sub2api_locale", lang);
@@ -111,10 +111,12 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
         inspect(url.href, "url");
         inspect(req.postData(), "payload");
         const gemini = pathname.startsWith("/v1beta/models/") && pathname.endsWith(":generateContent");
-        const api = origin === SITE && (gemini || ["/v1/models", "/v1/images/generations", "/v1/images/edits"].includes(pathname));
+        const submit = /^\/v1\/images\/(generations|edits)\/async$/.test(pathname);
+        const asked = /^\/v1\/images\/tasks\/([\w-]+)$/.exec(pathname);
+        const api = origin === SITE && (gemini || submit || asked || ["/v1/models", "/v1/images/generations", "/v1/images/edits"].includes(pathname));
         for (const [name, val] of Object.entries(headers)) if (name !== "authorization" || !api) inspect(val, "header-" + name);
         if (api) {
-            if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": CANVAS, "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST" } });
+            if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": CANVAS, "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "DELETE,GET,POST" } });
             const keyIndex = keys.findIndex(key => headers.authorization === "Bearer " + key);
             if (keyIndex < 0 || headers.referer || headers.cookie) leaks.push("incorrect-auth-context");
             const cors = { "access-control-allow-origin": CANVAS };
@@ -126,12 +128,34 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
                 if (stats.status === 302) return route.fulfill({ status: 302, headers: { ...cors, location: "https://example.org/blocked-redirect" } });
                 return route.fulfill({ headers: cors, status: stats.status, json: stats.status === 200 ? { object: "list", data: stats.modelsByKey?.[keyIndex] ?? stats.modelData } : { error: { message: keys[0] } } });
             }
+            if (asked) {
+                const task = stats.tasks.get(asked[1]);
+                if (task?.keyIndex !== keyIndex) leaks.push("wrong-key-for-task");
+                if (stats.offline) return route.abort("failed");
+                stats.asked++;
+                if (req.method() === "DELETE") {
+                    stats.cancelled++;
+                    if (!stats.queued) return route.fulfill({ headers: cors, status: 409, json: { error: { type: "conflict_error", message: "started" } } });
+                    task.end = "cancelled";
+                    return route.fulfill({ headers: cors, json: { id: asked[1], status: "cancelled" } });
+                }
+                const status = task.end ?? (stats.queued ? "queued" : Date.now() < task.ready ? "submitting" : stats.end ?? "succeeded");
+                return route.fulfill({ headers: cors, json: { id: asked[1], object: "image.task", status,
+                    ...(status === "succeeded" && { result: { created: 1, data: [{ b64_json: stats.png }] } }), ...(status === "failed" && { last_error: { type: "upstream", message: keys[keyIndex] } }) } });
+            }
+            if (submit && stats.noTasks) return route.fulfill({ headers: cors, status: 404, json: { error: { type: "not_found_error", message: "none" } } });
             const mime = headers["content-type"];
             const multipart = mime?.startsWith("multipart/form-data");
             const body = multipart ? req.postDataBuffer().toString("latin1") : req.postDataJSON();
             stats.paid.push({ path: pathname, keyIndex, multipart, body, method: req.method() });
-            if (stats.delay) await new Promise(done => setTimeout(done, stats.delay));
+            if (submit && stats.cut) return route.abort("connectionreset");
+            if (stats.delay && !submit) await new Promise(done => setTimeout(done, stats.delay));
             if (stats.revoked === keyIndex) return route.fulfill({ headers: cors, status: 401, json: { error: { message: keys[keyIndex] } } });
+            if (submit) {
+                const id = "media_" + randomUUID().replaceAll("-", "");
+                stats.tasks.set(id, { keyIndex, ready: Date.now() + (stats.delay ?? 0) });
+                return route.fulfill({ headers: cors, status: 202, json: { id, object: "image.task", status: "queued" } });
+            }
             return route.fulfill({ headers: cors, json: gemini ? { candidates: [{ content: { parts: [{ text: "Done" }, { inlineData: { mimeType: "image/png", data: stats.png } }] } }] }
                 : { data: [{ b64_json: stats.png }] } });
         }
@@ -255,7 +279,7 @@ async function testImageCalls(page, stats, isGrok) {
     await submit.click();
     await expect.poll(() => stats.paid.length).toBe(1);
     const creation = stats.paid[0];
-    assert.equal(creation.path, "/v1/images/generations");
+    assert.equal(creation.path, "/v1/images/generations/async");
     assert.equal(creation.keyIndex, Number(isGrok));
     assert.equal(creation.method, "POST");
     assert.equal(creation.multipart, false);
@@ -271,7 +295,7 @@ async function testImageCalls(page, stats, isGrok) {
     await submit.click();
     await expect.poll(() => stats.paid.length).toBe(2);
     const edit = stats.paid[1];
-    assert.equal(edit.path, "/v1/images/edits");
+    assert.equal(edit.path, "/v1/images/edits/async");
     assert.equal(edit.method, "POST");
     assert.equal(edit.keyIndex, Number(isGrok));
     assert.equal(edit.multipart, !isGrok);
@@ -617,7 +641,7 @@ async function keysCheck() {
     }
     await page.keyboard.press("Escape");
     // Whichever model is picked, the request carries the key that offers it.
-    const generations = "/v1/images/generations";
+    const generations = "/v1/images/generations/async";
     for (const [model, keyIndex, path] of [
         [known[0], 0, generations], [grok[0], 1, generations], [banana[0], 2, "/v1beta/models/" + banana[0] + ":generateContent"],
         [known[1], 0, generations], [banana[1], 2, "/v1beta/models/" + banana[1] + ":generateContent"], [grok[1], 1, generations],
@@ -762,18 +786,135 @@ async function leaveCheck() {
         await expect(pending).toHaveCount(0);
     }
     // A failure while away is shown as well.
-    stats.revoked = 0;
+    stats.end = "failed";
     await start();
     await visit("/assets");
     await page.goBack();
     await expect(pending.first()).toBeVisible();
     await expect(pending).toHaveCount(0);
-    await expect(page.getByText(/密钥|API Key/).first()).toBeVisible();
+    await expect(page.getByText("生图任务未完成", { exact: false })).toBeVisible();
     await expect(results).toHaveCount(2);
     assert.equal(stats.paid.length, 3);
     assert.deepEqual(stats.errors, []);
     assert.deepEqual(leaks, []);
     pass("A picture or an error that arrives after leaving the page is shown on return, without another request");
+    await context.close();
+}
+async function disconnectCheck() {
+    const { context, stats } = await setup();
+    stats.table = [...table, { id: "gemini-3.1-flash-image", quality: 1257 }];
+    stats.modelsByKey = [[{ id: known[0], owned_by: "openai" }], [], [{ id: "gemini-3.1-flash-image", owned_by: "google" }]];
+    const page = await context.newPage();
+    const results = page.locator('img[alt^="生成结果"]');
+    const pending = page.getByText("正在生成", { exact: false });
+    const ready = () => page.locator('[contenteditable="true"]').first().waitFor();
+    const start = async () => {
+        const count = stats.paid.length;
+        await page.locator('[contenteditable="true"]').first().fill("A small red kite");
+        await button(page, "生成").click();
+        await expect.poll(() => stats.paid.length).toBe(count + 1);
+    };
+    await connect(page);
+    await submitKey(page);
+    await imported(page);
+    stats.png = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 256;
+        const ink = canvas.getContext("2d");
+        ink.fillStyle = "#c0392b";
+        ink.fillRect(0, 0, 256, 256);
+        return canvas.toDataURL("image/png").split(",")[1];
+    });
+    // The page can be reloaded while the gateway draws. It asks for the same picture again, once drawn.
+    stats.delay = 4000;
+    await start();
+    await expect.poll(() => stats.asked).toBeGreaterThan(0);
+    await page.reload();
+    await ready();
+    await expect(pending.first()).toBeVisible();
+    await expect(results).toHaveCount(1, { timeout: 12000 });
+    // Losing the network while waiting costs nothing but time.
+    stats.delay = 500;
+    await start();
+    stats.offline = true;
+    await page.waitForTimeout(5000);
+    await expect(pending.first()).toBeVisible();
+    stats.offline = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(results).toHaveCount(2, { timeout: 2500 });
+    assert.equal(stats.paid.length, 2);
+    // A gateway without tasks gets the direct request, once.
+    stats.noTasks = true;
+    await start();
+    await expect(results).toHaveCount(3);
+    assert.deepEqual(stats.paid.map(call => call.path), ["/v1/images/generations/async", "/v1/images/generations/async", "/v1/images/generations"]);
+    stats.noTasks = false;
+    // If the submission itself is cut, it may have been accepted: say so and do not send it again.
+    stats.cut = true;
+    await start();
+    await expect(page.getByText("提交时网络中断", { exact: false })).toBeVisible();
+    await page.waitForTimeout(1500);
+    assert.equal(stats.paid.length, 4);
+    stats.cut = false;
+    // Canvas nodes recover in the same way.
+    await page.goto(CANVAS + "/canvas");
+    await button(page, "新建画布").first().click();
+    await page.waitForURL(/\/canvas\/.+/);
+    await page.setViewportSize({ width: 1360, height: 1400 });
+    await page.locator('[data-canvas-action="create:image"]').click();
+    const node = page.locator("[data-node-id]").first();
+    const draw = async () => {
+        const count = stats.paid.length;
+        const prompt = page.locator('div[role="textbox"][contenteditable="true"]').first();
+        await prompt.click();
+        await page.keyboard.type("a red kite");
+        await button(page, "生成").last().click();
+        await expect.poll(() => stats.paid.length).toBe(count + 3);
+    };
+    stats.delay = 5000;
+    await draw();
+    const tasks = stats.tasks.size;
+    await page.waitForTimeout(1500);
+    await page.reload();
+    await node.waitFor();
+    await expect(node.locator("img").first()).toBeVisible({ timeout: 15000 });
+    assert.equal(stats.tasks.size, tasks);
+    assert.equal(stats.paid.length, 7);
+    if (report) await snap(page, "canvas-recovered");
+    // Stopping cancels what has not started, and the canvas is free again either way.
+    for (const queued of [true, false]) {
+        await page.locator('[data-canvas-action="create:image"]').click();
+        stats.queued = queued;
+        stats.delay = 60000;
+        const { cancelled } = stats;
+        const count = stats.paid.length;
+        await page.locator('div[role="textbox"][contenteditable="true"]').first().click();
+        await page.keyboard.type("a blue kite");
+        await button(page, "生成").last().click();
+        await expect.poll(() => stats.paid.length).toBe(count + 3);
+        await page.waitForTimeout(500);
+        await button(page, "停止生成").last().click();
+        await page.getByRole("button", { name: "停止", exact: true }).click();
+        await expect.poll(() => stats.cancelled).toBe(cancelled + 3);
+        await expect(button(page, "停止生成")).toHaveCount(0);
+        await expect(page.getByText("无法连接本地程序", { exact: false })).toHaveCount(0);
+    }
+    stats.queued = false;
+    // Banana has no tasks: after a reload the page says that it cannot know.
+    await connect(page);
+    await submitKey(page, keys[2]);
+    await imported(page);
+    stats.delay = 3000;
+    await start();
+    assert(stats.paid.at(-1).path.endsWith(":generateContent"));
+    await page.reload();
+    await ready();
+    await expect(page.getByText("无法确认这张图片的结果", { exact: false })).toBeVisible();
+    assert.equal(stats.paid.length, 14);
+    assert((await stored(page)).privateOk);
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("Pictures survive reloads, lost networks and reopened canvases without a second request; older gateways, cut submissions and Banana are handled");
     await context.close();
 }
 async function failureCheck() {
@@ -1027,6 +1168,7 @@ try {
     await keysCheck();
     await namesCheck();
     await leaveCheck();
+    await disconnectCheck();
     await failureCheck();
     await messageCheck();
     await canvasCheck();

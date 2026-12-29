@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
-import { generateYurenImages, imageCatalog, ImportError, listYurenImages, parseImageScores, sortImages } from "@infinite-canvas/model-runtime/yuren-images";
+import { cancelYurenTask, generateYurenImages, imageCatalog, ImportError, listYurenImages, parseImageScores, readYurenTask, sortImages, submitYurenTask } from "@infinite-canvas/model-runtime/yuren-images";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
 const key = randomUUID();
@@ -197,6 +197,70 @@ test("Banana 被拦截或只返回文字时提示原因，失败不重试也不�
         const mock = stub(t, () => Response.json({ error: { message: key } }, { status }));
         await assert.rejects(generateYurenImages("gemini", key, banana, dataUrl), (e) => e instanceof ModelExecutionError && e.code === code && !e.message.includes(key));
         assert.equal(mock.mock.callCount(), 1);
+        mock.mock.restore();
+    }
+});
+
+test("异步生图与直接生图使用相同的请求内容，只多出任务编号", async t => {
+    const sent: string[] = [];
+    stub(t, (url, init) => {
+        assert.equal(init.method, "POST");
+        sent.push(url.replace("https://yurenapi.cn", ""));
+        assert(init.body instanceof FormData ? init.body.getAll("image[]").length === 2 : JSON.parse(String(init.body)).prompt === input.prompt);
+        return Response.json({ id: "media_1", status: "queued" }, { status: 202 });
+    });
+    assert.equal(await submitYurenTask("openai", key, input, dataUrl), "media_1");
+    assert.equal(await submitYurenTask("openai", key, { ...input, images: [ref, ref] }, dataUrl), "media_1");
+    assert.equal(await submitYurenTask("grok", key, grok, dataUrl), "media_1");
+    assert.deepEqual(sent, ["/v1/images/generations/async", "/v1/images/edits/async", "/v1/images/generations/async"]);
+});
+
+test("网关没有异步接口时交回直接请求；无法确认是否已提交时不重发", async t => {
+    for (const status of [404, 405, 501, 503]) {
+        const mock = stub(t, () => Response.json({}, { status }));
+        assert.equal(await submitYurenTask("openai", key, input, dataUrl), null);
+        assert.equal(mock.mock.callCount(), 1);
+        mock.mock.restore();
+    }
+    for (const [status, code] of [[401, "MODEL_INVALID_KEY"], [403, "MODEL_AUTH"], [429, "MODEL_LIMITED"], [400, "MODEL_FAILED"]] as const) {
+        const mock = stub(t, () => Response.json({ error: { message: key } }, { status }));
+        await assert.rejects(submitYurenTask("openai", key, input, dataUrl), (e) => e instanceof ModelExecutionError && e.code === code && !e.message.includes(key));
+        mock.mock.restore();
+    }
+    for (const reply of [() => { throw new TypeError("Load failed"); }, () => new Response("<html>"), () => Response.json({ id: "../x" })]) {
+        const mock = stub(t, reply);
+        await assert.rejects(submitYurenTask("openai", key, input, dataUrl), (e) => e instanceof ModelExecutionError && e.message.includes("用量记录"));
+        assert.equal(mock.mock.callCount(), 1);
+        mock.mock.restore();
+    }
+});
+
+test("查询任务时区分生成失败和查询失败，后者可以继续查询", async t => {
+    const read = async (reply: () => Response) => {
+        const mock = stub(t, (url, init) => {
+            assert.equal(url, "https://yurenapi.cn/v1/images/tasks/media_1");
+            assert.equal(init.method, "GET");
+            return reply();
+        });
+        try { return await readYurenTask("media_1", key); } finally { mock.mock.restore(); }
+    };
+    for (const status of ["submitting", "submitted", "processing", "reconciling"]) assert.deepEqual(await read(() => Response.json({ status })), { state: "running" });
+    assert.deepEqual(await read(() => Response.json({ status: "queued" })), { state: "queued" });
+    assert.deepEqual(await read(() => Response.json({ status: "succeeded", result: { data: [{ b64_json: "/9j/AA==" }] } })), { state: "succeeded", urls: ["data:image/jpeg;base64,/9j/AA=="] });
+    for (const reply of [() => { throw new TypeError("Load failed"); }, () => new Response("<html>"), () => Response.json({}, { status: 502 }), () => Response.json({}, { status: 429 }),
+        () => Response.json({ status: "succeeded", result_unavailable: true })]) await assert.rejects(read(reply), { code: "MODEL_UNAVAILABLE" });
+    for (const status of ["failed", "cancelled", "expired", "unknown"]) {
+        await assert.rejects(read(() => Response.json({ status, last_error: { message: key } })), (e) => e instanceof ModelExecutionError && e.code === "MODEL_FAILED" && !e.message.includes(key));
+    }
+    await assert.rejects(read(() => Response.json({}, { status: 404 })), { code: "MODEL_TASK_MISSING" });
+    await assert.rejects(read(() => Response.json({ status: "succeeded" })), { code: "MODEL_RESULT_MISSING" });
+    await assert.rejects(read(() => Response.json({}, { status: 401 })), { code: "MODEL_INVALID_KEY" });
+});
+
+test("只有未开始的任务可以取消", async t => {
+    for (const [status, cancelled] of [[200, true], [409, false]] as const) {
+        const mock = stub(t, (_, init) => { assert.equal(init.method, "DELETE"); return Response.json({}, { status }); });
+        assert.equal(await cancelYurenTask("media_1", key), cancelled);
         mock.mock.restore();
     }
 });
