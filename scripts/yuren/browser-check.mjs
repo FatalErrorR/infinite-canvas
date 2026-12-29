@@ -1,17 +1,19 @@
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { join, resolve, extname } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
 const root = resolve(import.meta.dirname, "../..");
 const frontend = process.env.YUREN_FRONTEND || root;
 const mainDist = process.env.YUREN_DIST;
 if (mainDist && !existsSync(join(mainDist, "index.html"))) throw new Error("Set YUREN_DIST to a built dashboard directory");
-const { chromium, expect } = createRequire(join(frontend, "package.json"))("@playwright/test");
+const { [process.env.CANVAS_BROWSER || "chromium"]: browserType, expect } = createRequire(join(frontend, "package.json"))("@playwright/test");
 const canvasDist = join(root, "apps/web/dist");
 const report = process.env.CANVAS_REPORT;
 const live = process.env.CANVAS_LIVE === "1";
+// WebKit is the engine of Safari. Playwright cannot answer it with a redirect.
+const webkit = process.env.CANVAS_BROWSER === "webkit";
 const assets = new Map();
 if (report) mkdirSync(report, { recursive: true });
 const SITE = "https://yurenapi.cn";
@@ -49,17 +51,20 @@ const at = (page, name) => page.locator('[data-test="' + name + '"]');
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const keys = [randomUUID(), randomUUID(), randomUUID()];
 const leaks = [];
+const opened = [];
 function inspect(value, source) {
     if (keys.some(key => String(value).includes(key))) leaks.push(source);
 }
 const csp = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: data: https:; connect-src 'self' https://yurenapi.cn https://raw.githubusercontent.com data: blob:; worker-src 'self' blob:; font-src 'self' data:";
-const browser = await chromium.launch({headless: true});
+const browser = await browserType.launch({headless: true});
 async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
-    const context = await browser.newContext({
+    const options = {
         viewport: mobile ? { width: 390, height: 844 } : { width: 1360, height: 910 },
         isMobile: mobile, hasTouch: mobile, locale: lang === "zh" ? "zh-CN" : "en-US",
         serviceWorkers: "block",
-    });
+    };
+    const context = process.env.CANVAS_PROFILE ? await browserType.launchPersistentContext(mkdtempSync(join(process.env.CANVAS_PROFILE, "profile-")), options) : await browser.newContext(options);
+    opened.push(context);
     context.setDefaultTimeout(live ? 120000 : 10000);
     const stats = { status: 200, table, modelData: models, models: 0, paid: [], creates: 0, groupId: 0, mode, errors: [] };
     await context.addInitScript(({ site, user, lang, mode }) => {
@@ -92,12 +97,15 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
         });
         page.on("pageerror", err => {
             inspect(err.message, "exception");
-            stats.errors.push(err.name + " " + err.message.slice(0, 100));
+            // WebKit reports requests that a reload cuts short.
+            if (!/raw\.githubusercontent\.com.*access control checks/.test(err.message)) stats.errors.push(err.name + " " + err.message.slice(0, 100));
         });
     });
     await context.route("**/*", async route => {
         const req = route.request();
         const url = new URL(req.url());
+        // WebKit also reports blob: addresses, which never leave the browser.
+        if (!/^https?:$/.test(url.protocol)) return route.continue();
         const { origin, pathname } = url;
         const headers = req.headers();
         inspect(url.href, "url");
@@ -122,6 +130,7 @@ async function setup({ mobile = false, lang = "zh", mode = "normal" } = {}) {
             const multipart = mime?.startsWith("multipart/form-data");
             const body = multipart ? req.postDataBuffer().toString("latin1") : req.postDataJSON();
             stats.paid.push({ path: pathname, keyIndex, multipart, body, method: req.method() });
+            if (stats.delay) await new Promise(done => setTimeout(done, stats.delay));
             if (stats.revoked === keyIndex) return route.fulfill({ headers: cors, status: 401, json: { error: { message: keys[keyIndex] } } });
             return route.fulfill({ headers: cors, json: gemini ? { candidates: [{ content: { parts: [{ text: "Done" }, { inlineData: { mimeType: "image/png", data: stats.png } }] } }] }
                 : { data: [{ b64_json: stats.png }] } });
@@ -722,6 +731,51 @@ async function namesCheck() {
     pass("Keys are named GPT, Grok or Banana, old random names are replaced, and a chosen name is kept until it is cleared");
     await context.close();
 }
+async function leaveCheck() {
+    const { context, stats } = await setup();
+    stats.png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const page = await context.newPage();
+    const results = page.locator('img[alt^="生成结果"]');
+    const pending = page.getByText("正在生成", { exact: false });
+    const visit = async path => {
+        await page.locator('a[href="' + path + '"]').first().click();
+        await page.waitForURL(CANVAS + path + "**");
+    };
+    const start = async () => {
+        const count = stats.paid.length;
+        await page.locator('[contenteditable="true"]').first().fill("A small red kite");
+        await button(page, "生成").click();
+        await expect.poll(() => stats.paid.length).toBe(count + 1);
+    };
+    await connect(page);
+    await submitKey(page);
+    await imported(page);
+    // Leaving the page must not lose the answer, whether it arrives after the return, or before it.
+    for (const [index, back] of [[1, 300], [2, 3500]]) {
+        stats.delay = 2500;
+        await start();
+        await visit("/assets");
+        await page.waitForTimeout(back);
+        await page.goBack();
+        if (back < stats.delay) await expect(pending.first()).toBeVisible();
+        await expect(results).toHaveCount(index);
+        await expect(pending).toHaveCount(0);
+    }
+    // A failure while away is shown as well.
+    stats.revoked = 0;
+    await start();
+    await visit("/assets");
+    await page.goBack();
+    await expect(pending.first()).toBeVisible();
+    await expect(pending).toHaveCount(0);
+    await expect(page.getByText(/密钥|API Key/).first()).toBeVisible();
+    await expect(results).toHaveCount(2);
+    assert.equal(stats.paid.length, 3);
+    assert.deepEqual(stats.errors, []);
+    assert.deepEqual(leaks, []);
+    pass("A picture or an error that arrives after leaving the page is shown on return, without another request");
+    await context.close();
+}
 async function failureCheck() {
     const { context, stats } = await setup();
     const page = await context.newPage();
@@ -731,7 +785,7 @@ async function failureCheck() {
     const old = await stored(page);
     await connect(page);
     const warning = page.locator("form [role=alert]");
-    const failures = [[401, "401"], [403, "403"], [429, "429"], [503, "服务返回异常"], ["offline", "无法连接"], [302, "无法连接"], [200, "没有可用"], ["hang", "超时"]];
+    const failures = [[401, "401"], [403, "403"], [429, "429"], [503, "服务返回异常"], ["offline", "无法连接"], ...(webkit ? [] : [[302, "无法连接"]]), [200, "没有可用"], ["hang", "超时"]];
     stats.modelData = noise;
     await page.evaluate(() => {
         const original = AbortSignal.timeout.bind(AbortSignal);
@@ -972,6 +1026,7 @@ try {
     await rememberCheck();
     await keysCheck();
     await namesCheck();
+    await leaveCheck();
     await failureCheck();
     await messageCheck();
     await canvasCheck();
@@ -981,12 +1036,13 @@ try {
     let message = error.message;
     for (const secret of keys) message = message.replaceAll(secret, "[redacted]");
     console.error(message.slice(0, 1200), error.stack?.split("\n").filter(line => line.includes("browser-check.mjs")).slice(-4));
-    for (const context of browser.contexts()) for (const page of context.pages()) {
+    for (const context of opened) for (const page of context.pages()) {
         const summary = await page.locator("body").innerText({ timeout: 1500 }).catch(() => "");
         inspect(summary, "visible-error");
         if (!leaks.length) console.error(new URL(page.url()).pathname, summary.slice(-280));
     }
     process.exitCode = 1;
 } finally {
+    for (const context of opened) await context.close().catch(() => {});
     await browser.close();
 }

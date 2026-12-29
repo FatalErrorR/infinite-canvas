@@ -41,3 +41,8 @@ export function storedAssetFromUrl(url: string) {
     const match = /^\/api\/assets\/(images|media)\/([^/?#]+)$/.exec(url);
     return match ? { collection: match[1] as "images" | "media", key: decodeURIComponent(match[2]) } : undefined;
 }
+
+/** Safari 无痕窗口不能保存 File；换成 Blob 后，localforage 会改用能保存的格式。 */
+export function plainBlob(blob: Blob) {
+    return blob instanceof File ? new Blob([blob], { type: blob.type }) : blob;
+}

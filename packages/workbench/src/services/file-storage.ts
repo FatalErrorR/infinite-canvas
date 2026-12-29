@@ -1,5 +1,5 @@
 import { network } from "@workbench/services/network/runtime";
-import { storedAssetFromUrl } from "@workbench/lib/media-source";
+import { plainBlob, storedAssetFromUrl } from "@workbench/lib/media-source";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { storage } from "@workbench/services/storage/runtime";
@@ -25,7 +25,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", sig
     const storageKey = existingKey || `${prefix}:${nanoid()}`;
     const { poster, ...meta } = await readMediaInfo(blob, signal);
     signal?.throwIfAborted();
-    if (!existingKey) await store.setItem(storageKey, blob);
+    if (!existingKey) await store.setItem(storageKey, plainBlob(blob));
     // 视频封面与图片缩略图同库同键保存，播放器未加载视频时直接展示。
     if (poster) await storage.previews.setItem(storageKey, poster).catch((error) => console.error("[media] poster", error));
     return { storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };

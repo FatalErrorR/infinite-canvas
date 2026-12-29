@@ -1,5 +1,5 @@
 import { network } from "@workbench/services/network/runtime";
-import { storedAssetFromUrl } from "@workbench/lib/media-source";
+import { plainBlob, storedAssetFromUrl } from "@workbench/lib/media-source";
 import { storage } from "@workbench/services/storage/runtime";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { nanoid } from "nanoid";
@@ -67,7 +67,7 @@ export async function uploadImage(input: string | Blob, options?: ImageReadOptio
 /** 图片原件写入新键后不再覆盖；仅在开启缩略图设置时按同键写入缩略图。 */
 export async function saveImageBlob(blob: Blob) {
     const storageKey = `image:${nanoid()}`;
-    await storage.images.setItem(storageKey, blob);
+    await storage.images.setItem(storageKey, plainBlob(blob));
     if (useConfigStore.getState().config.generateImageThumbnails) await writeImageThumbnail(storageKey, blob);
     return storageKey;
 }

@@ -42,6 +42,8 @@ pnpm --dir "$testdir" exec playwright install chromium
 YUREN_FRONTEND="$testdir" CANVAS_REPORT="$testdir/report" node scripts/yuren/browser-check.mjs
 ```
 
+默认使用 Chromium。涉及网络请求、存储或生成流程的改动还要用 Safari 内核各跑一遍：先执行 `playwright install webkit`，再设置 `CANVAS_BROWSER=webkit`，此时相当于无痕窗口；加上 `CANVAS_PROFILE=<空目录>` 则相当于普通窗口。
+
 ## 构建和部署
 
 从干净的独立分支构建。只把必要静态资源、许可证和容器 Nginx 配置放进构建上下文。镜像以 Git 完整提交号标识，原版授权见仓库 LICENSE 和站点 `/LICENSE.txt`。

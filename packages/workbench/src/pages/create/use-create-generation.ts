@@ -1,5 +1,5 @@
 import { ModelExecutionError, modelAssetUrl, type ModelAsset } from "@infinite-canvas/shared/model-http";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { notifyCreateSessionsChanged } from "@workbench/lib/create-sessions-events";
@@ -62,7 +62,20 @@ function normalizeResolution(value: string) {
     return normalizeVideoResolutionValue(value);
 }
 
-export function useCreateGeneration(records: RecordsApi, pageSignal: { current: AbortController }, config: AiConfig) {
+// 生成途中可能离开创作页再回来，结果要交给当前打开的页面，而不只是发起生成的那一次。
+const openPages = new Set<RecordsApi>();
+const records: RecordsApi = {
+    upsert: (log) => openPages.forEach((page) => page.upsert(log)),
+    update: (id, updater) => openPages.forEach((page) => page.update(id, updater)),
+    remove: (ids) => openPages.forEach((page) => page.remove(ids)),
+};
+
+export function useCreateGeneration({ upsert, update, remove }: RecordsApi, pageSignal: { current: AbortController }, config: AiConfig) {
+    useLayoutEffect(() => {
+        const page = { upsert, update, remove };
+        openPages.add(page);
+        return () => { openPages.delete(page); };
+    }, [upsert, update, remove]);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [runningSessions, setRunningSessions] = useState<Record<string, number>>({});
     const unconfirmed = useRef(new Map<string, VideoDelivery>());

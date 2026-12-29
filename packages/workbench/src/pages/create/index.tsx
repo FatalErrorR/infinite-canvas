@@ -146,7 +146,8 @@ export default function CreatePage() {
             setLogs((current) => {
                 const next = new Map<string, CreateLog>();
                 for (const log of merged) next.set(log.id, log);
-                for (const log of current) if (!next.has(log.id)) next.set(log.id, log);
+                // 读取期间收到的结果比存储里读到的新。
+                for (const log of current) next.set(log.id, log);
                 return [...next.values()];
             });
             setLoaded(true);

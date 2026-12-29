@@ -1,4 +1,5 @@
 import "./random-uuid";
+import "./abort-signal";
 import { createBrowserNetwork } from "../services/network/browser";
 import { createBrowserChannels } from "../services/channels/browser";
 import { initializePlugins } from "../services/plugins/runtime";
