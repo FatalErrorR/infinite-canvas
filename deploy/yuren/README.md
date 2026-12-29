@@ -5,34 +5,13 @@
 ## 接口与权限
 
 - 入口为 `/connect`。无 opener 时提供手动粘贴。禁止通过 URL 传递密钥。
-- 浏览器直接请求 `https://yurenapi.cn/v1/models`，20 秒超时。GPT 和 Grok 的生成、编辑分别调用同一来源的 `/v1/images/generations`、`/v1/images/edits`，Banana（Gemini 生图）统一调用 `/v1beta/models/{model}:generateContent`。GPT 和 Grok 优先使用网关的异步任务，见下方「断线取回」；网关没有异步接口时才直接调用前两个地址。这些请求不使用 Cookie、重定向或本地代理。导入不会启动付费请求。
+- 浏览器直接请求 `https://yurenapi.cn/v1/models`，20 秒超时。GPT 和 Grok 的生成、编辑分别调用同一来源的 `/v1/images/generations`、`/v1/images/edits`，Banana（Gemini 生图）统一调用 `/v1beta/models/{model}:generateContent`。这些请求不使用 Cookie、重定向或本地代理。导入不会启动付费请求。
 - 每个模型记住自己来自哪把密钥，生成时只使用这把密钥。GPT、Grok、Banana 各用一把时可以同时保存。
 - 收录带版本号的 `gpt-image-*` 与 `grok-imagine-image-*`、Gemini 平台分组中的 `gemini-*-image*`、模型表中的 ID，以及明确声明图片输出或生成能力、符合对应网关协议的 ID。隐藏用途不明的别名。平台标记只缩小模型范围，实际授权由 YurenAPI 决定。
 - 独立站禁用动态调用脚本、第三方工作台插件、配置导入及导出。提示词库仍可读取 GitHub 上的 JSON，不附带密钥。
 - 主站「即刻接入」只将当前账号可用且已启用、后台名称含「生图」或「生圖」的分组列入生图渠道。密钥名称、备注和生图开关不参与分类。可用模型按密钥验证，实际授权和计费由 YurenAPI 负责。
 - 有生图分组时，首次打开「即刻接入」会展示操作指引，同一浏览器按主站账号记录展示状态。可通过弹窗右上角的「接入教程」重看，完整图文教程在 `/connect/guide`。用户点击「导入到 Canvas」后才向新窗口传递密钥，取消、超时和重试均可复用同一把密钥。
 - 两站配套更新时先发布 Canvas，再发布主站，确保新教程和 `auto` 标记已可用。`auto` 用于没有单一受支持平台标记的分组，按手动导入流程识别可用的生图模型。
-
-## 断线取回
-
-GPT 和 Grok 生图先提交到 `/v1/images/generations/async` 或 `/v1/images/edits/async`，浏览器保存任务编号，再每 3 秒查询一次 `/v1/images/tasks/{id}`。切回标签页或恢复网络时立即查询。断网、刷新或离开页面都不影响网关生成，重新打开后继续查询同一个任务。
-
-- 网关对异步接口返回 404、405、501 或 503 时，改用直接请求。在反向代理屏蔽 `*/async` 即可随时退回旧方式，不用重新发版。
-- 提交时断网则无法确认网关是否收到，页面会提示到用量记录核对，不会自动重发。
-- 排队超过 10 分钟会自动取消，不扣费。连续 10 分钟查询不到结果时停止等待，重新打开页面会继续查询。
-- 停止生成只能取消尚未开始的任务，已经开始的仍会完成并计费。
-- Banana 没有异步接口，仍使用直接请求。
-
-网关默认把图片结果和参考图保存在 PostgreSQL 的 `media_tasks` 表，而且不会自动清理。**启用前必须先安排定期清理**，否则数据库会持续增长。以下语句可以重复执行，只清除完成超过一天的图片内容，不影响任务状态、费用和用量记录。首次执行会连启用前的旧图片一起清除，而且无法恢复，需要保留时加上 `AND created_at >= '<启用时间>'`：
-
-```sql
-UPDATE media_tasks SET result = NULL, request_body = NULL
-WHERE media_kind = 'image' AND completed_at < now() - interval '1 day'
-  AND (result IS NOT NULL OR request_body IS NOT NULL)
-  AND ((status = 'succeeded' AND billing_state = 'settled') OR status IN ('failed', 'cancelled', 'expired'));
-```
-
-如果网关改用 R2 等对象存储，还要把存储域名加入 `site-https.conf` 的 `connect-src`，并在存储桶允许 `https://canvas.yurenapi.com` 跨域读取，否则浏览器无法保存图片。
 
 ## 跨窗口约定 v1
 

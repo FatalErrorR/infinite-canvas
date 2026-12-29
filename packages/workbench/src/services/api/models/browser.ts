@@ -5,7 +5,6 @@ import { credential } from "@workbench/services/channels/browser";
 import { blobToDataUrl, readImageBlob } from "@workbench/services/image-storage";
 import { findModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import { observeModels } from "./observe";
-import { drawAsTask, forgetOldImageTasks, imageTasks } from "./yuren-tasks";
 import type { ModelAdapter } from "./types";
 
 async function unavailable(): Promise<never> {
@@ -13,11 +12,8 @@ async function unavailable(): Promise<never> {
 }
 
 export function createBrowserModels(): ModelAdapter {
-    void forgetOldImageTasks().catch(() => {});
     return observeModels({
-        tasks: imageTasks,
-        async generateImages({ call, images, options, prompt }, request = {}) {
-            const { signal, taskId } = request;
+        async generateImages({ call, images, options, prompt }, { signal } = {}) {
             const target = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
             const model = target?.group.models.find((item) => item.name === call.model);
             if (!target || target.channel.baseUrl !== YUREN_ORIGIN || call.baseUrl !== YUREN_ORIGIN
@@ -29,9 +25,12 @@ export function createBrowserModels(): ModelAdapter {
             const key = credential(target.group.id);
             if (!key) throw new ModelExecutionError("MODEL_INVALID_KEY");
             const size = options.size || (options.ratio ? computeMediaSize(options.resolution || "1k", options.ratio) : undefined);
-            const platform = call.scriptId.replace("-image", "") as ImagePlatform;
-            const input = { model: model.name, prompt, images: references, options: { ...options, size } };
-            return taskId ? drawAsTask(platform, key, target.group.id, input, { ...request, taskId }) : generateYurenImages(platform, key, input, blobToDataUrl, signal);
+            return generateYurenImages(call.scriptId.replace("-image", "") as ImagePlatform, key, {
+                model: model.name,
+                prompt,
+                images: references,
+                options: { ...options, size },
+            }, blobToDataUrl, signal);
         },
         fetchText: unavailable,
         generateText: unavailable,
