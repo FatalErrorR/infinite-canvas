@@ -37,6 +37,8 @@ export type ModelGroup = {
      * 本分组可用的模型及各自的调用脚本。
      */
     models: ChannelModel[];
+    /** 独立网页版中，这把密钥下明确选用 Gemini 原生端点的模型。 */
+    v1betaModels?: string[];
 };
 
 export type ModelChannel = {
@@ -68,7 +70,7 @@ export function modelConnectionFingerprint(token: string, channel: ModelChannel,
 export const channelsSchema = z.array(z.object({
     id: z.string(), name: z.string(), baseUrl: z.string(),
     groups: z.array(z.object({
-        id: z.string(), name: z.string(), apiKey: z.string(), hasApiKey: z.boolean().optional(),
+        id: z.string(), name: z.string(), apiKey: z.string(), hasApiKey: z.boolean().optional(), v1betaModels: z.array(z.string()).optional(),
         models: z.array(z.object({
             name: z.string(), capability: z.enum(modelCapabilities), scriptId: z.string().optional(),
             agentSettings: z.object({ contextWindow: z.number().optional(), reasoningEffort: z.enum(["auto", "low", "medium", "high", "xhigh"]).optional(), autoCompact: z.boolean().optional() }).optional(),

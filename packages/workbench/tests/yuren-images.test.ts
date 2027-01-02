@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
-import { cancelYurenTask, generateYurenImages, imageCatalog, ImportError, listYurenImages, parseImageScores, readYurenTask, sortImages, submitYurenTask } from "@infinite-canvas/model-runtime/yuren-images";
+import { cancelYurenTask, generateYurenImages, imageCatalog, imageEndpoint, ImportError, listYurenImages, parseImageScores, readYurenTask, sortImages, submitYurenTask } from "@infinite-canvas/model-runtime/yuren-images";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
 const key = randomUUID();
@@ -21,7 +21,7 @@ function stub(t: TestContext, callback: (url: string, init: RequestInit) => Resp
     });
 }
 
-test("YurenAPI 只接入可验证的图片输出模型，不收录视频、仅识图、冲突来源或不明别名", () => {
+test("同一密钥保留各平台的生图模型和明确支持图片输出的别名，排除视频、仅识图和不明别名", () => {
     const data = [
         null, {}, { id: "unknown-image" }, { id: "grok-imagine-video" },
         { id: "gpt-image-unknown" }, { id: "gpt-image-vision", image_generation: true },
@@ -30,14 +30,14 @@ test("YurenAPI 只接入可验证的图片输出模型，不收录视频、仅�
         { id: "gpt-image-2", owned_by: "openai" }, { id: "GPT-IMAGE-2" },
         { id: "gpt-image-verified", owned_by: "custom", capabilities: { output_modalities: ["image"] } },
         { id: "grok-imagine-image", owned_by: "xai" }, { id: "grok-imagine-edit" },
+        { id: "studio", owned_by: "custom", capabilities: { output_modalities: ["image"] } },
+        { id: "example.com/redirect", image_generation: true }, { id: "alias", image_generation: true },
+        { id: "gemini-3-pro-image", owned_by: "openai" }, { id: "gemini-3.1-flash-image", owned_by: "google" },
     ];
-    assert.deepEqual(imageCatalog(data, "openai").map(m => [m.name, m.scriptId]), [
-        ["gpt-image-2", "openai-image"], ["gpt-image-verified", "openai-image"],
+    assert.deepEqual(imageCatalog(data).map(m => m.name), [
+        "gpt-image-1", "gpt-image-2", "gpt-image-verified", "grok-imagine-image", "grok-imagine-edit",
+        "studio", "alias", "gemini-3-pro-image", "gemini-3.1-flash-image",
     ]);
-    assert.deepEqual(imageCatalog(data, "grok").map(m => [m.name, m.scriptId]), [
-        ["grok-imagine-image", "grok-image"], ["grok-imagine-edit", "grok-image"],
-    ]);
-    assert.equal(imageCatalog(data).length, 4);
 });
 
 const sorted = (ids: string[], rows: unknown) => sortImages(imageCatalog(ids.map((id) => ({ id, image_generation: true }))), parseImageScores(rows)).map((m) => m.name);
@@ -64,7 +64,7 @@ test("模型表缺失或格式不对时，生图模型只按版本号排列", ()
 });
 
 test("带版本号或已写入模型表的新模型直接收录，不明别名和明确非出图的仍排除", () => {
-    const names = (data: object[], ...known: string[]) => imageCatalog(data, undefined, new Map(known.map((id) => [id, 1]))).map((m) => m.name);
+    const names = (data: object[], ...known: string[]) => imageCatalog(data, new Map(known.map((id) => [id, 1]))).map((m) => m.name);
     const pro = { id: "grok-imagine-image-pro", owned_by: "xai" };
     assert.deepEqual(names([{ id: "gpt-image-2.7-flare", owned_by: "custom" }, { id: "grok-imagine-image-3.0", owned_by: "xai" }]), ["gpt-image-2.7-flare", "grok-imagine-image-3.0"]);
     assert.deepEqual(names([{ id: "gpt-image-new" }, pro, { id: "gpt-image-3-video" }, { id: "gpt-image-3", image_generation: false }, { id: "nova-image-3" }]), []);
@@ -157,18 +157,65 @@ const banana = { ...input, model: "gemini-3.1-flash-image", options: { count: 1 
 const picture = { inlineData: { mimeType: "image/png", data: "dGVzdA==" } };
 const answer = (...parts: object[]) => Response.json({ candidates: [{ content: { parts } }] });
 
-test("Banana 只收录 Gemini 分组里的生图模型，不收录无法用此接口生成的分组", () => {
+test("Banana 不要求分组或所有者标签，同一个目录中的 GPT、Grok 仍可用", () => {
     const rows = ["gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-2.5-flash-image", "gemini-3.8-flash", "gemini-4-carbon", "nano-banana-2"].map((id) => ({ id, owned_by: "google" }));
     const models = sortImages(imageCatalog([...rows, { id: "gemini-4-flash-image", owned_by: "custom" }, { id: "gpt-image-2.6-flare" }, { id: "grok-imagine-image-2.0" }]), new Map());
     assert.deepEqual(models.map((m) => [m.name, m.scriptId]), [
         ["gpt-image-2.6-flare", "openai-image"], ["grok-imagine-image-2.0", "grok-image"],
         ...["gemini-4-flash-image", "gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-2.5-flash-image", "nano-banana-2"].map((id) => [id, "gemini-image"]),
     ]);
-    assert.deepEqual(imageCatalog(rows.map(({ id }) => ({ id }))), []);
-    assert.equal(imageCatalog(rows, "openai").length, 0);
+    assert.deepEqual(imageCatalog(rows.map(({ id }) => ({ id }))), imageCatalog(rows));
+    const aliases = ["nanobanana", "NanoBanana2", "nano_banana_pro"];
+    assert.deepEqual(imageCatalog(aliases.map(id => ({ id }))).map(m => m.name), aliases);
 });
 
-test("Banana 使用 generateContent 接口，参考图随请求发送，自动分辨率明确写成 1K", async t => {
+test("默认经 OpenAI 传递 Gemini 的原始模型 ID，文生图用 JSON，改图用 multipart", async t => {
+    const mock = stub(t, (url, init) => {
+        const edit = init.body instanceof FormData;
+        assert.equal(url, "https://yurenapi.cn/v1/images/" + (edit ? "edits" : "generations"));
+        assert.equal(init.method, "POST");
+        if (init.body instanceof FormData) {
+            assert.equal(init.body.get("model"), banana.model);
+            assert.equal(init.body.get("prompt"), banana.prompt);
+            assert(init.body.get("image") instanceof Blob);
+        } else {
+            const body = JSON.parse(String(init.body));
+            assert.equal(body.model, banana.model);
+            assert.equal(body.prompt, banana.prompt);
+            assert.equal(body.contents, undefined);
+        }
+        return Response.json({ data: [{ b64_json: "dGVzdA==" }] });
+    });
+    assert.deepEqual(await generateYurenImages("gemini", key, banana, dataUrl), [await dataUrl()]);
+    assert.deepEqual(await generateYurenImages("gemini", key, { ...banana, endpoint: "v1", images: [ref] }, dataUrl), [await dataUrl()]);
+    assert.equal(mock.mock.callCount(), 2);
+});
+
+test("同名模型按密钥选择端点，非 Gemini 名称的别名也能显式使用原生协议", async t => {
+    const first = { id: "a", name: "工作", apiKey: "", models: [], v1betaModels: ["studio"] };
+    const second = { id: "b", name: "个人", apiKey: "", models: [] };
+    assert.equal(imageEndpoint(first, banana.model), "v1");
+    assert.equal(imageEndpoint(second, "studio"), "v1");
+    stub(t, (url, init) => {
+        assert.equal(url, "https://yurenapi.cn/v1beta/models/studio:generateContent");
+        assert.equal(JSON.parse(String(init.body)).contents[0].parts[0].text, input.prompt);
+        return answer(picture);
+    });
+    const alias = { ...input, model: "studio", endpoint: imageEndpoint(first, "studio") };
+    assert.deepEqual(await generateYurenImages("openai", key, alias, dataUrl), [await dataUrl()]);
+});
+
+test("模型端点不兼容时只提示检查设置，不跨端点重发或暴露上游错误", async t => {
+    for (const endpoint of ["v1", "v1beta"] as const) {
+        const mock = stub(t, () => Response.json({ error: { message: key } }, { status: 404 }));
+        await assert.rejects(generateYurenImages("gemini", key, { ...banana, endpoint }, dataUrl),
+            (error) => error instanceof ModelExecutionError && error.message.includes("模型端点") && !error.message.includes(key));
+        assert.equal(mock.mock.callCount(), 1);
+        mock.mock.restore();
+    }
+});
+
+test("Banana 选用 /v1beta 时使用 generateContent 接口，参考图随请求发送，自动分辨率明确写成 1K", async t => {
     const bodies: { contents: { parts: object[] }[]; generationConfig: { imageConfig: object } }[] = [];
     const mock = stub(t, (url, init) => {
         assert.match(url, /^https:\/\/yurenapi\.cn\/v1beta\/models\/gemini-[\w.-]+:generateContent$/);
@@ -176,7 +223,7 @@ test("Banana 使用 generateContent 接口，参考图随请求发送，自动�
         bodies.push(JSON.parse(String(init.body)));
         return answer({ text: "好的" }, { ...picture, thought: true }, picture);
     });
-    const draw = (model: string, options: object, images: Blob[] = []) => generateYurenImages("gemini", key, { ...banana, model, images, options: { count: 1, ...options } }, dataUrl);
+    const draw = (model: string, options: object, images: Blob[] = []) => generateYurenImages("gemini", key, { ...banana, endpoint: "v1beta", model, images, options: { count: 1, ...options } }, dataUrl);
     assert.deepEqual(await draw("gemini-3.1-flash-image", { quality: "high" }, [ref]), [await dataUrl()]);
     await draw("gemini-3-pro-image", { ratio: "16:9", resolution: "4K" });
     await draw("gemini-2.5-flash-image", { ratio: "9:16", resolution: "1K" });
@@ -190,12 +237,12 @@ test("Banana 使用 generateContent 接口，参考图随请求发送，自动�
 test("Banana 被拦截或只返回文字时提示原因，失败不重试也不回显密钥", async t => {
     for (const reply of [() => answer({ text: "无法生成" }), () => Response.json({ promptFeedback: { blockReason: "SAFETY" } }), () => Response.json({ candidates: [{ finishReason: "IMAGE_SAFETY" }] })]) {
         const mock = stub(t, reply);
-        await assert.rejects(generateYurenImages("gemini", key, banana, dataUrl), (e) => e instanceof ModelExecutionError && e.message.includes("安全策略"));
+        await assert.rejects(generateYurenImages("gemini", key, { ...banana, endpoint: "v1beta" }, dataUrl), (e) => e instanceof ModelExecutionError && e.message.includes("安全策略"));
         mock.mock.restore();
     }
     for (const [status, code] of [[401, "MODEL_INVALID_KEY"], [403, "MODEL_AUTH"], [429, "MODEL_LIMITED"], [502, "MODEL_FAILED"]] as const) {
         const mock = stub(t, () => Response.json({ error: { message: key } }, { status }));
-        await assert.rejects(generateYurenImages("gemini", key, banana, dataUrl), (e) => e instanceof ModelExecutionError && e.code === code && !e.message.includes(key));
+        await assert.rejects(generateYurenImages("gemini", key, { ...banana, endpoint: "v1beta" }, dataUrl), (e) => e instanceof ModelExecutionError && e.code === code && !e.message.includes(key));
         assert.equal(mock.mock.callCount(), 1);
         mock.mock.restore();
     }

@@ -34,7 +34,7 @@ export function createBrowserChannels(): ChannelAdapter {
             const others = (await read()).filter((channel) => !managed(channel));
             const safe = channels.map(({ id, name, groups }) => ({
                 id, name, baseUrl: YUREN_ORIGIN,
-                groups: groups.map(({ id, name, models, hasApiKey }) => ({ id, name, models, apiKey: "", hasApiKey })),
+                groups: groups.map(({ id, name, models, hasApiKey, v1betaModels }) => ({ id, name, models, apiKey: "", hasApiKey, v1betaModels })),
             }));
             await db.setItem("channels", [...others, ...safe]);
             return safe;
@@ -42,7 +42,7 @@ export function createBrowserChannels(): ChannelAdapter {
         async listModels(channel, group, _format, signal) {
             const key = managed(channel) && credential(group.id);
             if (!key) throw new ImportError("invalid");
-            return (await listYurenImages(key, undefined, signal)).map((model) => model.name);
+            return (await listYurenImages(key, signal)).map((model) => model.name);
         },
     };
 }

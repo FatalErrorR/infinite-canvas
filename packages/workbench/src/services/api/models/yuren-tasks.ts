@@ -188,8 +188,9 @@ export async function drawAsTask(platform: ImagePlatform, key: string, groupId: 
     const submitted = Promise.withResolvers<ModelTask>();
     submitted.promise.catch(() => {});
     const { done } = start(task, async (stop) => {
-        // Banana has no tasks.
-        const remoteId = platform !== "gemini" && !unsaved.has(groupId) && await canUseTasks()
+        // The gateway offers tasks only for GPT and Grok on the Images API.
+        const remoteId = input.endpoint !== "v1beta" && platform !== "gemini" && (platform === "grok" || /^gpt-image-/i.test(input.model))
+            && !unsaved.has(groupId) && await canUseTasks()
             ? await submitYurenTask(platform, key, input, blobToDataUrl, stop) : null;
         const accepted = remoteId ? await save(task, { remoteId }).catch(() => ({ ...task, remoteId })) : task;
         submitted.resolve(accepted);

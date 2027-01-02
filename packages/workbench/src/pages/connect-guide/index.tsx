@@ -94,6 +94,10 @@ export function Component() {
                         <p className="pb-4 leading-6 text-muted-foreground">「Canvas 生图」只显示平台为你开放、名称含「生图」或「生圖」的服务分组。如果没有可选分组，请联系管理员。导入时，Canvas 会根据密钥实际可用的模型进行验证。</p>
                     </details>
                     <details className="group">
+                        <summary className="flex cursor-pointer items-center justify-between gap-3 py-4 font-medium">怎样切换 Gemini 的生图端点？<ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" /></summary>
+                        <p className="pb-4 leading-6 text-muted-foreground">新导入的模型默认使用 OpenAI /v1。如果分组要求 Gemini 原生格式，打开「设置 → 生图渠道」，在对应密钥下展开「模型端点」，将需要的模型改为「Gemini /v1beta」。同一把密钥的其他模型和其他密钥的同名模型都不受影响。</p>
+                    </details>
+                    <details className="group">
                         <summary className="flex cursor-pointer items-center justify-between gap-3 py-4 font-medium">窗口被拦截或导入超时？<ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180" /></summary>
                         <p className="pb-4 leading-6 text-muted-foreground">可以用同一把密钥重试。回到 YurenAPI 点击「复制 API Key」，或从
                             <a href={YUREN_ORIGIN + "/keys"} target="_blank" rel="noopener noreferrer" className="mx-1 underline underline-offset-4 hover:text-foreground">API 密钥页面</a>复制已有密钥，再到

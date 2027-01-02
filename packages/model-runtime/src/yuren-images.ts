@@ -1,9 +1,15 @@
-import type { ChannelModel } from "@infinite-canvas/shared/channels";
+import type { ChannelModel, ModelGroup } from "@infinite-canvas/shared/channels";
 import type { ImageModelRequest } from "@infinite-canvas/shared/model-execution";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
 export const YUREN_ORIGIN = "https://yurenapi.cn";
 export type ImagePlatform = "openai" | "grok" | "gemini";
+export type ImageEndpoint = "v1" | "v1beta";
+
+export function imageEndpoint(group: ModelGroup, model: string): ImageEndpoint {
+    return group.v1betaModels?.includes(model) ? "v1beta" : "v1";
+}
+
 export const importErrors = {
     invalid: "请输入有效的 YurenAPI Key。",
     unauthorized: "API Key 无效或已撤销（401），请检查后重试。",
@@ -27,12 +33,6 @@ export class ImportError extends Error {
 // numbered release is usable as soon as it is listed. Grok also has unnumbered IDs.
 const knownGrok = new Set(["grok-imagine", "grok-imagine-edit", "grok-imagine-image", "grok-imagine-image-quality"]);
 const families = ["openai-image", "grok-image", "gemini-image"];
-// Antigravity groups list Gemini models without an owner, but cannot serve this endpoint.
-const imageOwners: Record<ImagePlatform, unknown[]> = {
-    openai: ["openai", "custom", undefined],
-    grok: ["grok", "xai", "custom", undefined],
-    gemini: ["google", "custom"],
-};
 
 function record(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -60,7 +60,9 @@ export function sortImages(models: ChannelModel[], scores: Map<string, number>):
         .map(({ model }) => model);
 }
 
-export function imageCatalog(data: unknown, platform?: ImagePlatform, scores = new Map<string, number>()): ChannelModel[] {
+// A key can list several providers and aliases. Only use the family for ordering
+// and provider-specific options. The user chooses the endpoint independently.
+export function imageCatalog(data: unknown, scores = new Map<string, number>()): ChannelModel[] {
     if (!Array.isArray(data)) throw new ImportError("service");
     const models = new Map<string, ChannelModel>();
     for (const row of data) {
@@ -68,16 +70,15 @@ export function imageCatalog(data: unknown, platform?: ImagePlatform, scores = n
         const name = row.id.trim();
         const id = name.toLowerCase();
         if (!/^[a-z0-9][a-z0-9._-]*$/.test(id) || /(?:^|[._-])(video|vision|text|audio)(?:$|[._-])/.test(id)) continue;
-        const provider = id.startsWith("gpt-image-") ? "openai"
-            : knownGrok.has(id) || id.startsWith("grok-imagine-image-") ? "grok"
-                : /^gemini-\d.*-image|banana/.test(id) ? "gemini" : null;
-        if (!provider || (platform && provider !== platform)) continue;
-        if (!imageOwners[provider].includes(row.owned_by || undefined)) continue;
         const caps = record(row.capabilities) ? row.capabilities : row;
         const outputs = caps.output_modalities;
         const imageOutput = Array.isArray(outputs) && outputs.includes("image") && !outputs.includes("video");
         if ((outputs !== undefined && !imageOutput) || caps.image_generation === false) continue;
-        if (provider !== "gemini" && !/image-\d/.test(id) && !knownGrok.has(id) && !scores.has(id) && !imageOutput && caps.image_generation !== true) continue;
+        const grok = knownGrok.has(id) || id.startsWith("grok-imagine-image-");
+        const banana = /^gemini-\d.*-image|(?:^|[-_.])(?:nano)?banana(?:[-_.]|\d|$)/.test(id);
+        if (!imageOutput && caps.image_generation !== true && !scores.has(id) && !banana && !knownGrok.has(id)
+            && !/^(?:gpt|grok-imagine)-image-\d/.test(id)) continue;
+        const provider = grok ? "grok" : banana ? "gemini" : "openai";
         if (!models.has(id)) models.set(id, { name, capability: "image", scriptId: provider + "-image" });
     }
     return [...models.values()];
@@ -106,7 +107,7 @@ function request(path: "v1/models" | ImagePath | `${ImagePath}/async` | `v1/imag
     });
 }
 
-export async function listYurenImages(key: string, platform?: ImagePlatform, signal?: AbortSignal, scores?: Map<string, number>) {
+export async function listYurenImages(key: string, signal?: AbortSignal, scores?: Map<string, number>) {
     if (!validKey(key)) throw new ImportError("invalid");
     const timeout = AbortSignal.timeout(20_000);
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -118,7 +119,7 @@ export async function listYurenImages(key: string, platform?: ImagePlatform, sig
         if (!response.ok) throw new ImportError("service");
         const body: unknown = await response.json();
         if (!record(body) || body.error || (body.code !== undefined && body.code !== 0)) throw new ImportError("service");
-        const models = imageCatalog(body.data, platform, scores).filter(({ name }) => !name.includes(key));
+        const models = imageCatalog(body.data, scores).filter(({ name }) => !name.includes(key));
         if (!models.length) throw new ImportError("empty");
         return models;
     } catch (error) {
@@ -129,7 +130,7 @@ export async function listYurenImages(key: string, platform?: ImagePlatform, sig
     }
 }
 
-export type ImageInput = Pick<ImageModelRequest, "prompt" | "options"> & { model: string; images: Blob[] };
+export type ImageInput = Pick<ImageModelRequest, "prompt" | "options"> & { model: string; images: Blob[]; endpoint?: ImageEndpoint };
 
 function openAIBody({ model, prompt, images, options }: ImageInput, asData = false) {
     const fields: Record<string, string | number> = {
@@ -179,9 +180,9 @@ async function geminiBody({ model, prompt, images, options }: ImageInput, toData
     // request without a size as 2K although Gemini draws 1K, so state it.
     const sizes = model.startsWith("gemini-2.5-") ? ["1K"] : ["1K", "2K", "4K"];
     const size = options.resolution ?? "1K";
-    if (!sizes.includes(size)) throw new ModelExecutionError("MODEL_FAILED", "该 Banana 模型不支持所选分辨率，请改为 " + sizes.join("、") + " 或自动。");
+    if (!sizes.includes(size)) throw new ModelExecutionError("MODEL_FAILED", "该模型的 Gemini 原生端点不支持所选分辨率，请改为 " + sizes.join("、") + " 或自动。");
     if (options.ratio && !geminiRatios.includes(options.ratio)) {
-        throw new ModelExecutionError("MODEL_FAILED", "Banana 模型不支持所选宽高比或自定义尺寸，请改为 1:1、3:4、9:16、16:9 等比例。");
+        throw new ModelExecutionError("MODEL_FAILED", "Gemini 原生端点不支持所选宽高比或自定义尺寸，请改为 1:1、3:4、9:16、16:9 等比例。");
     }
     const references = await Promise.all(images.map(async (image) => {
         const [header, data] = (await toDataUrl(image)).split(",");
@@ -204,7 +205,7 @@ function geminiImages({ candidates }: Record<string, unknown>) {
     const parts = (Array.isArray(candidates) ? candidates : [])
         .flatMap((item) => record(item) && record(item.content) && Array.isArray(item.content.parts) ? item.content.parts : []);
     const images = parts.flatMap((part) => record(part) && !part.thought && record(part.inlineData) ? [{ b64_json: part.inlineData.data }] : []);
-    if (!images.length) throw new ModelExecutionError("MODEL_FAILED", "Banana 没有返回图片，提示词可能被安全策略拦截，请调整后重试。");
+    if (!images.length) throw new ModelExecutionError("MODEL_FAILED", "Gemini 原生端点没有返回图片，提示词可能被安全策略拦截，请调整后重试。");
     return images;
 }
 
@@ -237,15 +238,19 @@ function imageUrls(data: unknown, key: string) {
 // asData asks GPT upstreams for the picture itself, and does without if that is rejected.
 export async function generateYurenImages(platform: ImagePlatform, key: string, input: ImageInput,
     toDataUrl: (blob: Blob) => Promise<string>, signal?: AbortSignal, asData = false) {
-    const gemini = platform === "gemini";
+    const gemini = input.endpoint === "v1beta";
     const body = gemini ? await geminiBody(input, toDataUrl) : platform === "grok" ? await grokBody(input, toDataUrl) : openAIBody(input, asData);
     const path = gemini ? `v1beta/models/${encodeURIComponent(input.model)}:generateContent` as const : input.images.length ? "v1/images/edits" : "v1/images/generations";
-    const timeout = platform === "grok" ? undefined : AbortSignal.timeout(600_000);
+    const timeout = platform === "grok" && !gemini ? undefined : AbortSignal.timeout(600_000);
     const deadline = timeout && signal ? AbortSignal.any([signal, timeout]) : (timeout ?? signal);
     try {
         let response = await request(path, key, deadline, body);
-        if (response.status === 400 && asData && platform === "openai" && (await response.text()).includes("response_format")) {
+        if (response.status === 400 && !gemini && asData && platform === "openai" && (await response.text()).includes("response_format")) {
             response = await request(path, key, deadline, openAIBody(input));
+        }
+        if ([400, 404, 405].includes(response.status)) {
+            const endpoint = gemini ? "Gemini /v1beta" : "OpenAI /v1";
+            throw new ModelExecutionError("MODEL_FAILED", endpoint + " 生图请求失败（HTTP " + response.status + "）。请检查参数，或在「设置 → 生图渠道 → 模型端点」核对这把密钥支持的端点。");
         }
         assertAccepted(response.status);
         const result: unknown = await response.json();

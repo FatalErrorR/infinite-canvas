@@ -1,4 +1,4 @@
-import { generateYurenImages, YUREN_ORIGIN, type ImagePlatform } from "@infinite-canvas/model-runtime/yuren-images";
+import { generateYurenImages, imageEndpoint, YUREN_ORIGIN, type ImagePlatform } from "@infinite-canvas/model-runtime/yuren-images";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { computeMediaSize } from "@workbench/lib/media-size";
 import { credential } from "@workbench/services/channels/browser";
@@ -30,7 +30,7 @@ export function createBrowserModels(): ModelAdapter {
             if (!key) throw new ModelExecutionError("MODEL_INVALID_KEY");
             const size = options.size || (options.ratio ? computeMediaSize(options.resolution || "1k", options.ratio) : undefined);
             const platform = call.scriptId.replace("-image", "") as ImagePlatform;
-            const input = { model: model.name, prompt, images: references, options: { ...options, size } };
+            const input = { model: model.name, endpoint: imageEndpoint(target.group, model.name), prompt, images: references, options: { ...options, size } };
             return taskId ? drawAsTask(platform, key, target.group.id, input, { ...request, taskId }) : generateYurenImages(platform, key, input, blobToDataUrl, signal);
         },
         fetchText: unavailable,
