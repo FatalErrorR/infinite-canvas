@@ -436,7 +436,7 @@ async function modelTableCheck() {
     };
     let tableWorks = true;
     const reopen = async (...names) => {
-        if (names.length) stats.modelsByKey = [list(...names.filter(name => name.startsWith("gpt-"))), list(...names.filter(name => name.startsWith("grok-")))];
+        if (names.length) stats.modelData = list(...names);
         const calls = stats.models;
         await page.goto(CANVAS + "/create");
         if (tableWorks) await expect.poll(() => stats.models).toBe(calls + 2);
@@ -503,7 +503,7 @@ async function modelTableCheck() {
     assert.deepEqual(await reopen("gpt-image-2", "gpt-image-1", "grok-imagine"), { chosen: "gpt-image-2", grok: ["grok-imagine"], gpt: ["gpt-image-2", "gpt-image-1"] });
     assert.deepEqual(await reopen("gpt-image-3", ...news, ...all), picked);
     // An empty or failed answer says nothing about the models, so the saved list stays.
-    stats.modelsByKey = [[], []];
+    stats.modelData = [];
     assert.deepEqual(await reopen(), picked);
     for (const status of [503, 401, "offline"]) {
         stats.status = status;
@@ -650,34 +650,23 @@ async function keysCheck() {
     assert.ok(saved.chosen.endsWith("::" + banana[0]));
     await picker.click();
     const labels = (await page.getByRole("option").allInnerTexts()).map(text => text.split("\n")[1]);
-    assert.deepEqual([...new Set(labels)], ["YurenAPI-生图渠道", "YurenAPI-生图渠道 2", "YurenAPI-生图渠道 3"]);
+    assert.deepEqual([...new Set(labels.map(text => text.replace(/^YurenAPI-/, "").split(" ")[0]))], ["GPT", "Grok", "Banana"]);
     if (report) {
         await page.getByRole("option").last().scrollIntoViewIfNeeded();
         await page.waitForTimeout(400);
         await snap(page, "three-keys");
     }
     await page.keyboard.press("Escape");
-    // Only one of this key's two Gemini models uses the native format.
-    await button(page, "设置").first().click();
-    await button(page, "模型端点").nth(2).click();
-    const selector = page.getByRole("combobox", { name: banana[0] + " 请求端点" });
-    await expect(selector).toHaveText("OpenAI /v1");
-    await selector.click();
-    await page.getByRole("option", { name: "Gemini /v1beta", exact: true }).click();
-    await expect(selector).toHaveText("Gemini /v1beta");
-    await expect(page.getByRole("combobox", { name: banana[1] + " 请求端点" })).toHaveText("OpenAI /v1");
-    await page.keyboard.press("Escape");
-    await expect(selector).toHaveCount(0);
     // Whichever model is picked, the request carries the key that offers it.
     const generations = "/v1/images/generations/async";
     for (const [model, keyIndex, path] of [
         [known[0], 0, generations], [grok[0], 1, generations], [banana[0], 2, "/v1beta/models/" + banana[0] + ":generateContent"],
-        [known[1], 0, generations], [banana[1], 2, "/v1/images/generations"], [grok[1], 1, generations],
+        [known[1], 0, generations], [banana[1], 2, "/v1beta/models/" + banana[1] + ":generateContent"], [grok[1], 1, generations],
     ]) {
         await pick(model);
         const sent = await draw();
         assert.deepEqual([sent.path, sent.keyIndex], [path, keyIndex]);
-        if (model !== banana[0]) assert.equal(sent.body.model, model);
+        if (keyIndex < 2) assert.equal(sent.body.model, model);
         else assert.deepEqual(sent.body.generationConfig.imageConfig, { aspectRatio: "1:1", imageSize: "1K" });
     }
     // Editing a reference image follows the same rule, and so does the choice kept for the next visit.
@@ -700,95 +689,6 @@ async function keysCheck() {
     assert.deepEqual(stats.errors, []);
     assert.deepEqual(leaks, []);
     pass("GPT, Grok and Banana keys side by side: every model uses its own key and endpoint, and a revoked key leaves the others working");
-    await context.close();
-}
-async function mixedKeyCheck() {
-    const { context, stats } = await setup();
-    const page = await context.newPage();
-    const name = "gemini-3.1-flash-image";
-    const gemini = { id: name, owned_by: "custom" };
-    const gpt = { id: known[0], owned_by: "openai" };
-    const mixed = [gpt, gemini, { id: grok[0], owned_by: "xai" }, { id: "studio", capabilities: { image_generation: true } }];
-    stats.modelsByKey = [[gpt], [gemini]];
-    const selector = (id) => page.getByRole("combobox", { name: id + " 请求端点", exact: true });
-    const expand = async index => {
-        await button(page, "模型端点").nth(index).click();
-        await expect(selector(name)).toBeVisible();
-    };
-    const draw = async (keyIndex, path) => {
-        const count = stats.paid.length;
-        await page.locator('[contenteditable="true"]').first().fill("A paper crane");
-        await button(page, "生成").click();
-        await expect.poll(() => stats.paid.length).toBe(count + 1);
-        await expect(button(page, "停止")).toHaveCount(0);
-        const sent = stats.paid.at(-1);
-        assert.deepEqual([sent.keyIndex, sent.path], [keyIndex, path]);
-        return sent;
-    };
-    await connect(page);
-    await submitKey(page);
-    await imported(page);
-    stats.png = await drawn(page);
-    // A key first seen as GPT-only can gain models from other providers.
-    stats.modelsByKey[0] = mixed;
-    await connect(page);
-    await button(page, "更新模型").click();
-    await imported(page);
-    assert.deepEqual((await stored(page)).models, [[known[0], "studio", grok[0], name]]);
-    await button(page, "设置").first().click();
-    await expand(0);
-    await expect(selector(name)).toHaveText("OpenAI /v1");
-    await selector(name).press("Enter");
-    await page.getByRole("option", { name: "Gemini /v1beta" }).click();
-    await expect(selector(name)).toHaveText("Gemini /v1beta");
-    for (const model of [known[0], "studio", grok[0]]) await expect(selector(model)).toHaveText("OpenAI /v1");
-    await selector(name).scrollIntoViewIfNeeded();
-    if (report) {
-        await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
-        await snap(page, "mixed-endpoints");
-    }
-    await page.keyboard.press("Escape");
-    assert.equal(stats.paid.length, 0);
-    // The choice survives catalog refresh, temporary removal and reimport.
-    for (const rows of [[gpt], mixed]) {
-        stats.modelsByKey[0] = rows;
-        await connect(page);
-        await submitKey(page);
-        await imported(page);
-    }
-    await connect(page);
-    await submitKey(page, keys[1]);
-    await imported(page);
-    await page.reload();
-    await imported(page);
-    assert.equal((await stored(page)).count, 2);
-    assert.equal((await draw(1, "/v1/images/generations")).body.model, name);
-    await page.locator('button[title*="YurenAPI /"]').first().click();
-    await page.getByRole("option").filter({ has: page.getByText(name, { exact: true }) }).first().click();
-    await draw(0, "/v1beta/models/" + name + ":generateContent");
-    await button(page, "设置").first().click();
-    await expand(1);
-    await expect(selector(name)).toHaveText("OpenAI /v1");
-    await expand(0);
-    await expect(selector(name)).toHaveText("Gemini /v1beta");
-    await selector(name).click();
-    await page.getByRole("option", { name: "OpenAI /v1", exact: true }).click();
-    await expect(selector(name)).toHaveText("OpenAI /v1");
-    await page.keyboard.press("Escape");
-    await page.reload();
-    await imported(page);
-    // Restoring the conversation replaces the empty page's file input.
-    await expect(page.locator('img[alt^="生成结果"]')).toHaveCount(2);
-    await expect(page.locator('button[title*="YurenAPI /"]').first()).toContainText(name);
-    await page.locator('input[type="file"][accept="image/*"]').first().setInputFiles({ name: "ref.png", mimeType: "image/png", buffer: Buffer.from(stats.png, "base64") });
-    await page.locator('[aria-label^="查看ref"]').first().waitFor();
-    const edit = await draw(0, "/v1/images/edits");
-    assert(edit.multipart && edit.body.includes(name));
-    assert.equal(stats.paid.length, 3);
-    assert((await stored(page)).privateOk);
-    assert.deepEqual(stats.errors, []);
-    assert.deepEqual(leaks, []);
-    pass("Mixed key, same Gemini ID on two keys, per-model choices across removal and reimport, switch back to OpenAI editing");
     await context.close();
 }
 async function namesCheck() {
@@ -820,10 +720,8 @@ async function namesCheck() {
         await imported(page);
     }
     await connect(page);
-    const defaults = ["生图渠道", "生图渠道 2", "生图渠道 3"];
-    const renamed = ["公司 GPT", ...defaults.slice(1)];
-    assert.deepEqual(await names(), defaults);
-    await expect(page.locator("li p:nth-child(2)").first()).toHaveText(known.length + " 个生图模型 · OpenAI /v1");
+    assert.deepEqual(await names(), ["GPT", "Grok", "GPT 2"]);
+    await expect(page.locator("li p:nth-child(2)").first()).toHaveText("GPT · " + known.length + " 个生图模型");
     // Names with a random code from earlier versions are replaced on the next visit.
     await page.evaluate(async () => {
         for (const { name } of await indexedDB.databases()) {
@@ -840,11 +738,11 @@ async function namesCheck() {
     });
     await connect(page);
     assert((await names()).every(name => /生图 \S{5}$/.test(name)));
-    assert.deepEqual(await sources(), defaults.map(name => "YurenAPI-" + name));
+    assert.deepEqual(await sources(), ["YurenAPI-GPT", "YurenAPI-Grok", "YurenAPI-GPT 2"]);
     // A chosen name survives visits, updates and importing the same key again.
-    assert.deepEqual(await rename(0, "  公司 GPT  "), renamed);
+    assert.deepEqual(await rename(0, "  公司 GPT  "), ["公司 GPT", "Grok", "GPT 2"]);
     if (report) await snap(page, "key-names");
-    assert.deepEqual(await sources(), renamed.map(name => "YurenAPI-" + name));
+    assert.deepEqual(await sources(), ["YurenAPI-公司 GPT", "YurenAPI-Grok", "YurenAPI-GPT 2"]);
     await connect(page);
     await button(page, "更新模型").first().click();
     await imported(page);
@@ -852,26 +750,26 @@ async function namesCheck() {
     await submitKey(page, keys[0]);
     await imported(page);
     await connect(page);
-    assert.deepEqual(await names(), renamed);
+    assert.deepEqual(await names(), ["公司 GPT", "Grok", "GPT 2"]);
     // Cancelling changes nothing, clearing restores the default, and a pasted key is never kept as a name.
     await button(page, "重命名").first().click();
     await page.getByLabel("渠道名称").fill("不保存");
     await button(page, "取消").click();
-    assert.deepEqual(await names(), renamed);
-    assert.deepEqual(await rename(0, ""), defaults);
+    assert.deepEqual(await names(), ["公司 GPT", "Grok", "GPT 2"]);
+    assert.deepEqual(await rename(0, ""), ["GPT", "Grok", "GPT 2"]);
     await connect(page);
     await button(page, "重命名").nth(1).click();
     await page.getByLabel("渠道名称").evaluate(field => { field.maxLength = 100; });
     await page.getByLabel("渠道名称").fill(keys[1]);
     await button(page, "保存").click();
     await expect(page.getByLabel("渠道名称")).toHaveCount(0);
-    assert.deepEqual(await names(), defaults);
+    assert.deepEqual(await names(), ["GPT", "Grok", "GPT 2"]);
     const saved = await stored(page);
     assert(saved.privateOk && saved.valid);
     assert.equal(saved.count, 3);
     assert.deepEqual(stats.errors, []);
     assert.deepEqual(leaks, []);
-    pass("Keys have distinct neutral names and retain a chosen name until it is cleared");
+    pass("Keys are named GPT, Grok or Banana, old random names are replaced, and a chosen name is kept until it is cleared");
     await context.close();
 }
 async function leaveCheck() {
@@ -1081,8 +979,7 @@ async function disconnectCheck() {
     await imported(page);
     stats.delay = 3000;
     await start();
-    assert.equal(stats.paid.at(-1).path, "/v1/images/generations");
-    assert.equal(stats.paid.at(-1).body.model, "gemini-3.1-flash-image");
+    assert(stats.paid.at(-1).path.endsWith(":generateContent"));
     await page.reload();
     await ready();
     await expect(page.getByText("无法确认这张图片的结果", { exact: false })).toBeVisible();
@@ -1198,19 +1095,8 @@ async function failureCheck() {
         await expect(button(page, "重试导入")).toBeEnabled();
         assert.deepEqual(await stored(page), old);
     }
-    // An endpoint update must roll back even if the metadata write succeeded
-    // before the preferences write failed.
-    await button(page, "模型端点").first().click();
-    const selector = page.getByRole("combobox", { name: known[0] + " 请求端点" });
-    for (const failure of ["ai_config_store", "idb"]) {
-        await page.evaluate(mode => { window.failAt = mode; }, failure);
-        await selector.click();
-        await page.getByRole("option", { name: "Gemini /v1beta" }).click();
-        await expect(page.locator("li [role=alert]")).toContainText("无法保存");
-        await expect(selector).toHaveText("OpenAI /v1");
-    }
     await page.evaluate(() => { window.failAt = null; });
-    await submitKey(page, keys[1]);
+    await button(page, "重试导入").click();
     await imported(page);
     const updated = await stored(page);
     assert.equal(updated.count, 2);
@@ -1296,9 +1182,7 @@ async function messageCheck() {
     await imported(child);
     await opener.waitForFunction(() => window.results.length === 1);
     assert.equal(stats.models, calls + 1);
-    const handoffState = await stored(child);
-    assert(handoffState.detached);
-    assert.deepEqual(handoffState.models, [[...known, ...grok]], "A platform hint must not narrow a key's authorized catalog");
+    assert((await stored(child)).detached);
     await child.close();
     const next = await openChallenge(2);
     const challenge2 = await opener.evaluate(() => window.challenges[1]);
@@ -1371,7 +1255,6 @@ async function canvasCheck() {
 async function run(mobile) {
     const fixture = await setup({ mobile, lang: mobile ? "en" : "zh" });
     const { context, stats } = fixture;
-    stats.modelData = models.filter(row => row.owned_by !== (mobile ? "openai" : "xai"));
     let page;
     if (mainDist) {
         const main = await prepare(fixture, mobile);
@@ -1381,6 +1264,7 @@ async function run(mobile) {
         await expect(at(main, "canvas-status")).toContainText(mobile ? "saved" : "已保存");
     } else {
         page = await context.newPage();
+        stats.modelData = models.filter(row => row.owned_by !== (mobile ? "openai" : "xai"));
         await connect(page);
         await submitKey(page, keys[Number(mobile)]);
         await imported(page);
@@ -1405,7 +1289,6 @@ async function run(mobile) {
     await context.close();
 }
 try {
-    await mixedKeyCheck();
     await run(false);
     await run(true);
     await manualCheck();

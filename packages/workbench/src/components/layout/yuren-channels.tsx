@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, BookOpen, ChevronDown, KeyRound, LoaderCircle, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowRight, BookOpen, KeyRound, LoaderCircle, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
-import { imageEndpoint, ImportError, importErrors, YUREN_ORIGIN } from "@infinite-canvas/model-runtime/yuren-images";
+import { ImportError, importErrors, YUREN_ORIGIN } from "@infinite-canvas/model-runtime/yuren-images";
 import { CANVAS_ORIGIN } from "@workbench/services/channels/browser";
 import { receiveYurenKey } from "@workbench/services/channels/handoff";
-import { importYurenKey, refreshYurenKey, removeYurenKey, renameYurenKey, setYurenEndpoint } from "@workbench/services/channels/yuren";
+import { importYurenKey, keyKind, refreshYurenKey, removeYurenKey, renameYurenKey } from "@workbench/services/channels/yuren";
 import { stageCreateDraft } from "@workbench/services/create/draft";
 import { useConfigStore } from "@workbench/stores/use-config-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -29,8 +28,6 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
     const [opening, setOpening] = useState("");
     const [confirm, setConfirm] = useState("");
     const [editing, setEditing] = useState("");
-    const [expanded, setExpanded] = useState("");
-    const [endpointError, setEndpointError] = useState<{ channel: string; model: string; message: string }>();
     const input = useRef<HTMLInputElement>(null);
     const handoff = useRef<(() => void) | undefined>(undefined);
     const page = useRef<AbortController | null>(null);
@@ -65,11 +62,10 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    async function run(id: string, action: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof importYurenKey>> | void>, done = "", model?: string) {
+    async function run(id: string, action: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof importYurenKey>> | void>, done = "") {
         if (state || !page.current) return;
         const active = signal ? AbortSignal.any([signal, page.current.signal]) : page.current.signal;
         setError("");
-        setEndpointError(undefined);
         setState(id);
         try {
             const result = await action(active);
@@ -81,10 +77,7 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
                 toast.success(done, workbenchMessageOptions.success);
             }
         } catch (reason) {
-            if (active.aborted) return;
-            const message = reason instanceof ImportError ? reason.message : importErrors.storage;
-            if (model) setEndpointError({ channel: expanded, model, message });
-            else setError(message);
+            if (!active.aborted) setError(reason instanceof ImportError ? reason.message : importErrors.storage);
         } finally {
             if (!active.aborted) setState("");
         }
@@ -135,62 +128,30 @@ export function YurenChannels({ connect = false, signal }: { connect?: boolean; 
             <ul className="divide-y">
                 {channels.map((channel) => {
                     const group = channel.groups[0];
-                    const betaCount = group.models.filter((model) => imageEndpoint(group, model.name) === "v1beta").length;
-                    const showEndpoints = expanded === channel.id && editing !== channel.id && confirm !== channel.id;
                     return <li key={channel.id} className="flex flex-wrap items-center gap-3 py-3">
                         {editing === channel.id ? <form className="flex min-w-0 flex-1 basis-full items-center gap-2" onSubmit={(event) => {
                             event.preventDefault();
                             const name = String(new FormData(event.currentTarget).get("name"));
                             void run(channel.id, () => renameYurenKey(channel.id, name), "名称已保存。");
                         }}>
-                            <Input name="name" autoFocus autoComplete="off" defaultValue={group.name} maxLength={30} aria-label="渠道名称" placeholder="生图渠道" className="h-8 min-w-0 flex-1" />
+                            <Input name="name" autoFocus autoComplete="off" defaultValue={group.name} maxLength={30} aria-label="渠道名称" placeholder={keyKind(group.models)} className="h-8 min-w-0 flex-1" />
                             <Button type="submit" size="sm" disabled={busy}>保存</Button>
                             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing("")}>取消</Button>
                         </form> : <div className="min-w-0 flex-1 basis-40">
                             <p className="break-words text-sm font-medium [overflow-wrap:anywhere]">{group.name}</p>
-                            <p className="mt-1 text-xs text-muted-foreground">{group.hasApiKey
-                                ? group.models.length + " 个生图模型 · " + (betaCount ? betaCount + " 个使用 /v1beta" : "OpenAI /v1")
-                                : "缺少密钥，请移除此渠道并重新导入"}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">{group.hasApiKey ? keyKind(group.models) + " · " + group.models.length + " 个生图模型" : "缺少密钥，请移除此渠道并重新导入"}</p>
                         </div>}
-                        {editing !== channel.id && <div className="flex flex-wrap items-center gap-1">
+                        {editing !== channel.id && <div className="flex flex-wrap gap-1">
                             {confirm === channel.id ? <>
                                 <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm("")}>取消</Button>
                                 <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run(channel.id, () => removeYurenKey(channel.id), "此设备上的密钥和渠道已移除，作品已保留。")}>确认移除</Button>
                             </> : <>
-                                <Button type="button" size="sm" variant="outline" disabled={busy || !group.hasApiKey} aria-expanded={showEndpoints}
-                                    aria-controls={showEndpoints ? "endpoints-" + channel.id : undefined} onClick={() => setExpanded(showEndpoints ? "" : channel.id)}>
-                                    模型端点<ChevronDown className={showEndpoints ? "size-4 rotate-180" : "size-4"} />
+                                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(channel.id)}><Pencil className="size-4" />重命名</Button>
+                                <Button type="button" size="sm" variant="ghost" disabled={busy || !group.hasApiKey} onClick={() => void run(channel.id, (active) => refreshYurenKey(channel, active))}>
+                                    <RefreshCw className={state === channel.id ? "size-4 animate-spin" : "size-4"} />更新模型
                                 </Button>
-                                <Button type="button" size="icon-sm" variant="ghost" aria-label="重命名" title="重命名" disabled={busy} onClick={() => setEditing(channel.id)}><Pencil className="size-4" /></Button>
-                                <Button type="button" size="sm" variant="ghost" aria-label="更新模型" title="更新模型" className="max-[390px]:size-8 max-[390px]:p-0"
-                                    disabled={busy || !group.hasApiKey} onClick={() => void run(channel.id, (active) => refreshYurenKey(channel, active))}>
-                                    <RefreshCw className={state === channel.id ? "size-4 animate-spin" : "size-4"} /><span className="max-[390px]:hidden">更新模型</span>
-                                </Button>
-                                <Button type="button" size="icon-sm" variant="ghost" aria-label="移除密钥" title="移除密钥" disabled={busy} onClick={() => setConfirm(channel.id)}><Trash2 className="size-4" /></Button>
+                                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(channel.id)}><Trash2 className="size-4" />移除密钥</Button>
                             </>}
-                        </div>}
-                        {showEndpoints && <div id={"endpoints-" + channel.id} className="min-w-0 basis-full rounded-xl border bg-muted/20 px-3 py-2">
-                            <p className="py-1 text-xs leading-5 text-muted-foreground">默认使用 OpenAI /v1。需要 Gemini 原生格式时，选择 /v1beta。设置自动保存，只对这把密钥下的所选模型生效。</p>
-                            <div className="divide-y">
-                                {group.models.map(({ name }) => <div key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                                    <span className="min-w-0 flex-1 basis-32 text-sm [overflow-wrap:anywhere]">
-                                        {name}
-                                        {endpointError?.channel === channel.id && endpointError.model === name &&
-                                            <span role="alert" className="mt-1 block text-xs leading-5 text-destructive">{endpointError.message}</span>}
-                                    </span>
-                                    <Select value={imageEndpoint(group, name)} disabled={busy} onValueChange={(endpoint) => {
-                                        if (endpoint === "v1" || endpoint === "v1beta") {
-                                            void run("endpoint", () => setYurenEndpoint(channel.id, name, endpoint), "模型端点已保存。", name);
-                                        }
-                                    }}>
-                                        <SelectTrigger aria-label={name + " 请求端点"} className="w-full bg-background sm:w-40"><SelectValue /></SelectTrigger>
-                                        <SelectContent align="end">
-                                            <SelectItem value="v1">OpenAI /v1</SelectItem>
-                                            <SelectItem value="v1beta">Gemini /v1beta</SelectItem>
-                                        </SelectContent>
-                                    </Select>
-                                </div>)}
-                            </div>
                         </div>}
                     </li>;
                 })}

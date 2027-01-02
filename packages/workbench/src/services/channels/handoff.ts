@@ -55,8 +55,9 @@ export function receiveYurenKey(
             || !validKey(message.key) || !isPlatform(message.platform) || typeof message.groupName !== "string") return;
         received = true;
         onProgress();
-        // The handoff platform describes the group, not every model available to this key.
-        void importYurenKey(message.key, { groupName: message.groupName, expiresAt }, controller.signal).then((result) => {
+        // A mixed group uses the same authorized model catalog as a manual import.
+        const platform = message.platform === "auto" ? undefined : message.platform;
+        void importYurenKey(message.key, { platform, groupName: message.groupName, expiresAt }, controller.signal).then((result) => {
             if (finished) return;
             if (Date.now() >= expiresAt) return fail(new ImportError("expired"));
             opener?.postMessage({ type: "yuren.canvas.result", version: 1, nonce, expiresAt, status: "ok" }, YUREN_ORIGIN);
